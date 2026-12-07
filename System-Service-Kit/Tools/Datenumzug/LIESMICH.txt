@@ -1,0 +1,34 @@
+﻿Datenumzug alter PC -> neuer PC (Version 1.2, portabel)
+
+Wofür
+  Kunde hat einen neuen PC/Laptop, der alte ist defekt. Festplatte/SSD des alten PCs ausbauen, per USB-Adapter
+  am NEUEN PC anschließen und die Daten direkt in das neue Benutzerkonto übernehmen.
+
+So geht's
+  1. Am neuen PC mit dem Konto des Kunden anmelden (dorthin werden die Daten kopiert).
+  2. Alte Platte per USB-Adapter anschließen (BitLocker: vorher mit dem Wiederherstellungsschlüssel entsperren).
+  3. "Datenumzug starten.bat" doppelklicken, Adminrechte bestätigen (UAC).
+  4. Im Fenster links dem Ablauf folgen: Zielkonto prüfen -> alte Festplatte -> Benutzerprofil -> Plan prüfen
+     (Größe, Hinweise, freier Platz, Haken für Browser-/Mailprofile) -> "Umzug starten".
+     Doppelklick auf eine Platte/ein Profil wählt aus und geht weiter. Fortschritt und Protokoll erscheinen im Fenster;
+     danach Knöpfe für Protokollordner, Programmliste und ggf. Fehlerliste.
+  Der Ordner kann auf einem Stick liegen und von dort gestartet werden (keine Installation).
+
+Was übernommen wird (jeweils in die eigentlichen Ordner des neuen Kontos)
+  - Desktop, Dokumente, Bilder, Musik, Videos, Downloads – auch wenn sie am alten PC verschoben waren.
+    Liegt ein Ordner im anderen (z. B. Musik in Downloads\Music), wird er nur einmal kopiert.
+  - Selbst angelegte Ordner und lose Dateien im alten Benutzerverzeichnis (gleicher Name im neuen).
+    NIE: versteckte Ordner/Dateien, Systemordner und alles, was mit "." beginnt (.cache,.codex …).
+  - Cloud-Ordner (OneDrive, Dropbox, iCloud, Google Drive, HiDrive …): Hinweis, sich auf dem neuen PC beim Dienst
+    anzumelden. Nur Dateien, die am alten PC lokal lagen, werden übernommen – in den Cloud-Ordner des neuen PCs,
+    falls schon eingerichtet (neuere Dateien bleiben), sonst auf den Desktop "Cloud-Daten vom alten PC".
+  - Optional Browser-/Mailprofile (Chrome, Edge, Firefox, Brave, Vivaldi, Opera, Thunderbird) ohne Caches.
+    Gespeicherte Passwörter von Chrome/Edge/Brave/Vivaldi/Opera sind meist nicht lesbar -> Browser-Sync nutzen.
+  - Outlook: PST-Dateien nach Dokumente\Outlook-Dateien (in Outlook einbinden). OST-Dateien nicht (Zwischenspeicher).
+  - Liste der installierten Programme des alten PCs: Desktop\Installierte Programme (alter PC).txt
+
+Hinweise
+  - Es wird nichts gelöscht. Gleichnamige Dateien im Ziel werden ersetzt, wenn sie sich unterscheiden.
+  - Protokoll und ggf. Fehlerliste: Ordner "Protokolle\<PC>_<Datum>" neben diesem Programm.
+  - Beenden während des Kopierens fragt nach; bereits kopierte Dateien bleiben erhalten.
+  - Auch im System-Service-Kit enthalten (Datensicherung > Datenumzug): Zielkonto = angemeldeter Benutzer, Protokolle im Kundenordner des Kunden.

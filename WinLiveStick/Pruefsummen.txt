@@ -1,0 +1,4 @@
+﻿# Prüfsummen (SHA256) der Skripte von WinLiveStick – erzeugt 07.12.2026 14:59
+# Nach eigenen Änderungen neu erzeugen oder diese Datei löschen (dann keine Prüfung beim Start).
+6161EAF90D27BFA9A9B7F0D48A97AF5E37BE5B23438F7107EB6DC3920AB9EB9E  Start-WinLiveStick.bat
+8149EBBCE724E27ABE2E87C39840FC62EFFC644B385A7BCD9DBEB37A1C1FB00E  WinLiveStick.ps1

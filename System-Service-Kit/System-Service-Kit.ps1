@@ -1,0 +1,6541 @@
+﻿param(
+    [switch]$Worker,
+    [string]$TaskId,
+    [string]$LogPath,
+    [string]$FolderPath,
+    [string]$SourcePath,
+    [string]$CustomerName,
+    [string]$TargetUserSid,
+    [switch]$IncludeProfiles,
+    [switch]$IncludeOneDrive,
+    [switch]$IncludeDrivers,
+    [switch]$EnableSystemProtection,
+    [string]$Option,
+    [string]$VisitDir
+)
+
+$ErrorActionPreference = 'Stop'
+$script:LogPath = $LogPath
+# Versionsnummer des Kits (bei jeder Änderung erhöhen; Ordner auf dem Stick heißt 'System-Service-Kit V<Version>').
+$script:KitVersion = '1.37'
+$script:WorkerMode = [bool]$Worker
+$script:Utf8NoBom = [Text.UTF8Encoding]::new($false)
+$script:TaskIssues = New-Object 'System.Collections.Generic.List[string]'
+$script:CopyFailures = $null
+# Windows-Architektur (auch aus einem 32-Bit-Prozess korrekt): AMD64, x86 oder ARM64.
+$script:OsArchitecture = 'AMD64'
+try { $script:OsArchitecture = [string](Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment' -ErrorAction Stop).PROCESSOR_ARCHITECTURE } catch {}
+$script:OsBuild = [Environment]::OSVersion.Version.Build
+# x64-Programme laufen auf ARM64 erst ab Windows 11 (Build 22000) in der Emulation.
+$script:CanRunX64 = ($script:OsArchitecture -eq 'AMD64') -or ($script:OsArchitecture -eq 'ARM64' -and $script:OsBuild -ge 22000)
+$script:ToolPaths = @{
+    tool_adwcleaner      = 'Tools\adwcleaner.exe'
+    tool_hwmonitor       = if ($script:CanRunX64) { 'Tools\hwmonitor_1.68\HWMonitor_x64.exe' } else { 'Tools\hwmonitor_1.68\HWMonitor_x32.exe' }
+    tool_emsisoft        = 'Tools\EEK\Start Scanner.exe'
+    tool_heavyload       = if ($script:CanRunX64) { 'Tools\HeavyLoad-x64\HeavyLoad.exe' } else { $null }
+    tool_crystaldiskinfo = switch ($script:OsArchitecture) { 'ARM64' { 'Tools\CrystalDiskInfo9_9_5\DiskInfoA64.exe' } 'x86' { 'Tools\CrystalDiskInfo9_9_5\DiskInfo32.exe' } default { 'Tools\CrystalDiskInfo9_9_5\DiskInfo64.exe' } }
+    # CPU-Belastungstest mit Fehlererkennung (Menü 'CPU-Belastungstest'); Ordnernamen fest, Programmversion beliebig.
+    tool_ycruncher       = if ($script:CanRunX64) { 'Tools\y-cruncher\y-cruncher.exe' } else { $null }
+    tool_prime95         = if ($script:CanRunX64) { 'Tools\Prime95\prime95.exe' } else { $null }
+}
+# Offizielle Download-Seiten der fremden Werkzeuge (werden in der öffentlichen Version nicht mitgeliefert).
+$script:ToolDownloads = @{
+    tool_adwcleaner      = 'https://www.malwarebytes.com/adwcleaner'
+    tool_hwmonitor       = 'https://www.cpuid.com/softwares/hwmonitor.html'
+    tool_emsisoft        = 'https://www.emsisoft.com/en/home/emergencykit/'
+    tool_heavyload       = 'https://www.jam-software.com/heavyload'
+    tool_crystaldiskinfo = 'https://crystalmark.info/en/software/crystaldiskinfo/'
+    tool_bluescreenview  = 'https://www.nirsoft.net/utils/blue_screen_view.html'
+    tool_ycruncher       = 'http://www.numberworld.org/y-cruncher/'
+    tool_prime95         = 'https://www.mersenne.org/download/'
+}
+
+function Show-MissingToolDialog {
+    # Hinweis "Programm nicht gefunden" mit anklickbarem Download-Link und Knopf für den Zielordner.
+    param($Owner, [string]$Title, [string]$ToolPath, [string]$Url)
+    $dlg = New-Object Windows.Forms.Form
+    $dlg.Text = $Title; $dlg.FormBorderStyle = 'FixedDialog'; $dlg.MaximizeBox = $false; $dlg.MinimizeBox = $false; $dlg.ShowInTaskbar = $false
+    $dlg.StartPosition = if ($Owner) { 'CenterParent' } else { 'CenterScreen' }
+    $dlg.Font = New-Object Drawing.Font('Segoe UI', 9.5); $dlg.BackColor = [Drawing.Color]::White; $dlg.AutoScaleMode = 'Dpi'
+    $dlg.ClientSize = New-Object Drawing.Size(560, 10)
+    $y = 18
+    $head = New-Object Windows.Forms.Label
+    $head.Text = 'Programm nicht gefunden'; $head.Font = New-Object Drawing.Font('Segoe UI', 12, [Drawing.FontStyle]::Bold); $head.ForeColor = [Drawing.Color]::FromArgb(180, 90, 0)
+    $head.AutoSize = $true; $head.Location = New-Object Drawing.Point(20, $y); $dlg.Controls.Add($head); $y += 34
+    $folder = Split-Path -Parent $ToolPath
+    $text = "Erwartet wird:`r`n$ToolPath`r`n`r`n"
+    if ($Url) { $text += 'Fremde Werkzeuge werden nicht mit dem Kit verteilt. Bitte von der Herstellerseite herunterladen und (ggf. entpackt) unter genau diesem Pfad ablegen; der Ordnername muss stimmen.' }
+    else { $text += 'Die Datei fehlt im Programmordner des Kits. Bitte das Kit vollständig neu kopieren.' }
+    $info = New-Object Windows.Forms.Label
+    $info.Text = $text; $info.AutoSize = $true; $info.MaximumSize = New-Object Drawing.Size(520, 0); $info.Location = New-Object Drawing.Point(20, $y)
+    $dlg.Controls.Add($info); $y += $info.PreferredHeight + 12
+    if ($Url) {
+        $link = New-Object Windows.Forms.LinkLabel
+        $link.Text = $Url; $link.AutoSize = $true; $link.MaximumSize = New-Object Drawing.Size(520, 0); $link.Location = New-Object Drawing.Point(20, $y); $link.Tag = $Url
+        $link.Add_LinkClicked({ param($sender, $e) try { Start-Process -FilePath ([string]$sender.Tag) } catch { [Windows.Forms.MessageBox]::Show($_.Exception.Message, 'Link', 'OK', 'Warning') | Out-Null } })
+        $dlg.Controls.Add($link); $y += $link.PreferredHeight + 10
+        $setup = Join-Path (Split-Path -Parent $PSScriptRoot) 'Werkzeuge-einrichten.ps1'
+        if ([IO.File]::Exists($setup)) {
+            $hint = New-Object Windows.Forms.Label
+            $hint.Text = 'Alle fehlenden Werkzeuge auf einmal: Werkzeuge-einrichten.ps1 im Hauptordner starten.'; $hint.ForeColor = [Drawing.Color]::DimGray
+            $hint.AutoSize = $true; $hint.MaximumSize = New-Object Drawing.Size(520, 0); $hint.Location = New-Object Drawing.Point(20, $y); $dlg.Controls.Add($hint); $y += $hint.PreferredHeight + 10
+        }
+    }
+    $y += 8
+    $ok = New-Object Windows.Forms.Button
+    $ok.Text = 'Schließen'; $ok.Size = New-Object Drawing.Size(110, 32); $ok.Location = New-Object Drawing.Point(430, $y); $ok.DialogResult = 'OK'
+    $dlg.Controls.Add($ok); $dlg.AcceptButton = $ok; $dlg.CancelButton = $ok
+    if ($Url) {
+        $open = New-Object Windows.Forms.Button
+        $open.Text = 'Download-Seite öffnen'; $open.Size = New-Object Drawing.Size(170, 32); $open.Location = New-Object Drawing.Point(20, $y); $open.Tag = $Url
+        $open.Add_Click({ param($sender, $e) try { Start-Process -FilePath ([string]$sender.Tag) } catch {} })
+        $dlg.Controls.Add($open)
+        $dir = New-Object Windows.Forms.Button
+        $dir.Text = 'Zielordner öffnen'; $dir.Size = New-Object Drawing.Size(150, 32); $dir.Location = New-Object Drawing.Point(200, $y); $dir.Tag = $folder
+        $dir.Add_Click({ param($sender, $e) try { $p = [string]$sender.Tag; if (-not (Test-Path -LiteralPath $p)) { New-Item -ItemType Directory -Path $p -Force | Out-Null }; Start-Process -FilePath 'explorer.exe' -ArgumentList ('"{0}"' -f $p) } catch {} })
+        $dlg.Controls.Add($dir)
+    }
+    $dlg.ClientSize = New-Object Drawing.Size(560, ($y + 50))
+    try { if ($Owner) { [void]$dlg.ShowDialog($Owner) } else { [void]$dlg.ShowDialog() } } finally { $dlg.Dispose() }
+}
+
+function Show-CpuStressDialog {
+    # CPU-Belastungstest MIT Fehlererkennung (y-cruncher, Prime95): erkennt Rechenfehler instabiler bzw. geschädigter CPUs
+    # (z. B. Intel 13./14. Gen, Vmin Shift). HeavyLoad erzeugt nur Last und erkennt keine Rechenfehler.
+    # y-cruncher läuft automatisch: "stress -TL:<Sekunden>" mit Protokolldatei; ausgewertet werden "Running <Test>: Passed"
+    # und "Test Finished" (mit Version 0.8.7 geprüft). Prime95 wird normal gestartet (Torture Test von Hand),
+    # danach results.txt geprüft und das Ergebnis beim Techniker abgefragt.
+    param($Owner)
+    if ($script:CpuStressRun -and $script:CpuStressRun.Process -and -not $script:CpuStressRun.Process.HasExited) {
+        [Windows.Forms.MessageBox]::Show($Owner, ('{0} läuft bereits. Bitte zuerst dort beenden.' -f $script:CpuStressRun.Name), 'CPU-Belastungstest', 'OK', 'Information') | Out-Null; return
+    }
+    $dlg = New-Object Windows.Forms.Form
+    $dlg.Text = 'Hardwaretest (CPU/RAM)'; $dlg.FormBorderStyle = 'FixedDialog'; $dlg.MaximizeBox = $false; $dlg.MinimizeBox = $false; $dlg.ShowInTaskbar = $false
+    $dlg.StartPosition = if ($Owner) { 'CenterParent' } else { 'CenterScreen' }
+    $dlg.Font = New-Object Drawing.Font('Segoe UI', 9.5); $dlg.BackColor = [Drawing.Color]::White; $dlg.AutoScaleMode = 'Dpi'
+    $y = 18
+    $head = New-Object Windows.Forms.Label
+    $head.Text = 'Prozessor und Arbeitsspeicher prüfen'; $head.Font = New-Object Drawing.Font('Segoe UI', 12, [Drawing.FontStyle]::Bold); $head.ForeColor = [Drawing.Color]::FromArgb(30, 80, 150)
+    $head.AutoSize = $true; $head.Location = New-Object Drawing.Point(20, $y); $dlg.Controls.Add($head); $y += 34
+    $cpuText = ''
+    try {
+        $cpu = Get-IntelRaptorLakeInfo
+        if ($cpu.Cpu) { $cpuText = 'Prozessor: ' + $cpu.Cpu + $(if ($cpu.Generation) { ' – ' + $cpu.Generation + ', Mikrocode ' + $cpu.RevisionText } else { '' }) }
+        if ($cpu.NeedsUpdate) { $cpuText += ("`r`nACHTUNG: Mikrocode zu alt – zuerst das BIOS aktualisieren (mindestens 0x{0:X}), sonst testet man den alten, fehlerhaften Zustand." -f $cpu.MinRevision) }
+    } catch {}
+    $text = "Prüft, ob die CPU unter Last falsch rechnet (instabile oder geschädigte CPU, z. B. Intel Core 13./14. Gen). Nachweisen lässt sich eine Schädigung nur so – HeavyLoad erkennt keine Rechenfehler.`r`n`r`n" +
+        "• Vorher alle Programme schließen, Notebook ans Netzteil. Temperatur mit HWMonitor beobachten; über ca. 95 °C das Testfenster schließen.`r`n" +
+        "• y-cruncher (empfohlen, findet Schäden am schnellsten): läuft automatisch die gewählte Zeit; das Kit wertet das Ergebnis selbst aus.`r`n" +
+        "• Prime95 (zusätzlich, Hitze/Volllast): 'Just Stress Testing' -> 'Small FFTs' -> OK; zum Beenden Test -> Stop, dann Prime95 schließen. Danach fragt das Kit das Ergebnis ab.`r`n" +
+        "• Arbeitsspeicher: startet die Windows-Speicherdiagnose (PC startet neu und testet vor Windows, ca. 10–20 min). Das Ergebnis wertet die Systemdiagnose aus. Gründlicher: MemTest86 vom USB-Stick.`r`n" +
+        "• Das Ergebnis kommt in den Sitzungsbericht."
+    if ($cpuText) { $text = $cpuText + "`r`n`r`n" + $text }
+    $info = New-Object Windows.Forms.Label
+    $info.Text = $text; $info.AutoSize = $true; $info.MaximumSize = New-Object Drawing.Size(600, 0); $info.Location = New-Object Drawing.Point(20, $y)
+    $dlg.Controls.Add($info); $y += $info.PreferredHeight + 12
+    $durLabel = New-Object Windows.Forms.Label; $durLabel.Text = 'Dauer y-cruncher:'; $durLabel.AutoSize = $true; $durLabel.Location = New-Object Drawing.Point(20, ($y + 4)); $dlg.Controls.Add($durLabel)
+    $dur = New-Object Windows.Forms.ComboBox; $dur.DropDownStyle = 'DropDownList'; $dur.Location = New-Object Drawing.Point(150, $y); $dur.Width = 120
+    foreach ($m in 15, 30, 45, 60) { [void]$dur.Items.Add(('{0} Minuten' -f $m)) }
+    $dur.SelectedIndex = 1; $dlg.Controls.Add($dur)
+    $hw = New-Object Windows.Forms.CheckBox
+    $hw.Text = 'HWMonitor mitstarten'; $hw.Checked = [bool]$script:ToolPaths['tool_hwmonitor']; $hw.AutoSize = $true; $hw.Location = New-Object Drawing.Point(300, ($y + 2))
+    $dlg.Controls.Add($hw); $y += 42
+    $yc = New-Object Windows.Forms.Button; $yc.Text = 'y-cruncher starten'; $yc.Size = New-Object Drawing.Size(180, 34); $yc.Location = New-Object Drawing.Point(20, $y); $yc.DialogResult = 'Yes'
+    $p95 = New-Object Windows.Forms.Button; $p95.Text = 'Prime95 starten'; $p95.Size = New-Object Drawing.Size(160, 34); $p95.Location = New-Object Drawing.Point(210, $y); $p95.DialogResult = 'No'
+    $ram = New-Object Windows.Forms.Button; $ram.Text = 'Arbeitsspeicher testen'; $ram.Size = New-Object Drawing.Size(170, 34); $ram.Location = New-Object Drawing.Point(380, $y); $ram.DialogResult = 'Retry'
+    $close = New-Object Windows.Forms.Button; $close.Text = 'Schließen'; $close.Size = New-Object Drawing.Size(80, 34); $close.Location = New-Object Drawing.Point(560, $y); $close.DialogResult = 'Cancel'
+    $dlg.Controls.AddRange(@($yc, $p95, $ram, $close)); $dlg.CancelButton = $close; $dlg.AcceptButton = $yc
+    $dlg.ClientSize = New-Object Drawing.Size(640, ($y + 54))
+    $result = 'Cancel'; $minutes = 30; $startHw = $false
+    try {
+        $result = if ($Owner) { $dlg.ShowDialog($Owner) } else { $dlg.ShowDialog() }
+        $minutes = [int](([string]$dur.SelectedItem) -replace '\D', ''); $startHw = $hw.Checked
+    } finally { $dlg.Dispose() }
+    if ($result -eq 'Retry') { Start-MemoryDiagnostic -Owner $Owner; return }
+    if ($result -eq 'Yes') { $id = 'tool_ycruncher'; $name = 'y-cruncher' } elseif ($result -eq 'No') { $id = 'tool_prime95'; $name = 'Prime95' } else { return }
+    if (-not $script:ToolPaths[$id]) { [Windows.Forms.MessageBox]::Show($Owner, ('{0} gibt es nur für 64-Bit-Windows.' -f $name), 'CPU-Belastungstest', 'OK', 'Information') | Out-Null; return }
+    $tool = Join-Path $PSScriptRoot $script:ToolPaths[$id]
+    if (-not (Test-Path -LiteralPath $tool -PathType Leaf)) { Show-MissingToolDialog -Owner $Owner -Title ('{0} fehlt' -f $name) -ToolPath $tool -Url $script:ToolDownloads[$id]; return }
+    $dir = Split-Path -Parent $tool
+    if ($startHw -and $script:ToolPaths['tool_hwmonitor']) {
+        $hwTool = Join-Path $PSScriptRoot $script:ToolPaths['tool_hwmonitor']
+        if (Test-Path -LiteralPath $hwTool -PathType Leaf) { try { Start-Process -FilePath $hwTool -WorkingDirectory (Split-Path -Parent $hwTool) | Out-Null } catch {} }
+    }
+    $logFile = ''; $resultsFile = Join-Path $dir 'results.txt'; $resultsStart = 0L
+    if ($id -eq 'tool_ycruncher') {
+        $logDir = if ($script:Visit -and $script:Visit.VisitDir) { $script:Visit.VisitDir } else { $env:TEMP }
+        $logFile = Join-Path $logDir ('CPU-Belastungstest_y-cruncher_{0:yyyyMMdd_HHmmss}.txt' -f (Get-Date))
+        # pause:-1 = am Ende nicht anhalten, nur bei einem Fehler (Fenster bleibt dann offen, bis der Techniker es schließt)
+        $argList = @('skip-warnings', 'pause:-1', ('logfile:"{0}"' -f $logFile), 'stress', ('-TL:{0}' -f ($minutes * 60)))
+    } else {
+        try { if (Test-Path -LiteralPath $resultsFile) { $resultsStart = (Get-Item -LiteralPath $resultsFile).Length } } catch {}
+        $argList = @()
+    }
+    try {
+        $proc = if ($argList.Count) { Start-Process -FilePath $tool -ArgumentList $argList -WorkingDirectory $dir -PassThru -ErrorAction Stop } else { Start-Process -FilePath $tool -WorkingDirectory $dir -PassThru -ErrorAction Stop }
+    } catch { [Windows.Forms.MessageBox]::Show($Owner, $_.Exception.Message, ('{0} konnte nicht gestartet werden' -f $name), 'OK', 'Error') | Out-Null; return }
+    [void]$proc.Handle   # sonst sind ExitCode/HasExited später nicht zuverlässig
+    $script:CpuStressRun = [pscustomobject]@{ Id = $id; Name = $name; Process = $proc; Started = Get-Date; Minutes = $minutes; Log = $logFile; Results = $resultsFile; ResultsStart = $resultsStart; Owner = $Owner; Timer = $null }
+    $timer = New-Object Windows.Forms.Timer; $timer.Interval = 2000
+    $timer.Add_Tick({
+        $run = $script:CpuStressRun
+        if (-not $run -or -not $run.Process.HasExited) { return }
+        $run.Timer.Stop(); $run.Timer.Dispose()
+        Complete-CpuStressRun $run
+    })
+    $script:CpuStressRun.Timer = $timer; $timer.Start()
+}
+
+function Start-MemoryDiagnostic {
+    # Windows-Speicherdiagnose (mdsched.exe): testet den Arbeitsspeicher beim nächsten Neustart vor Windows.
+    # Ergebnis steht danach im Ereignisprotokoll (MemoryDiagnostics-Results) und wird von der Systemdiagnose ausgewertet.
+    param($Owner)
+    $exe = Get-WindowsToolPath 'mdsched.exe'
+    if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { [Windows.Forms.MessageBox]::Show($Owner, 'Die Windows-Speicherdiagnose (mdsched.exe) ist auf diesem PC nicht vorhanden. Alternative: MemTest86 vom USB-Stick starten.', 'Arbeitsspeicher testen', 'OK', 'Information') | Out-Null; return }
+    $q = "Die Windows-Speicherdiagnose testet den Arbeitsspeicher beim nächsten Neustart (vor Windows, ca. 10–20 Minuten, länger bei viel RAM). Im nächsten Fenster 'Jetzt neu starten' oder 'Beim nächsten Start' wählen.`r`n`r`nVorher alles speichern. Das Kit nach dem Neustart wieder öffnen und die Systemdiagnose ausführen – sie zeigt das Ergebnis.`r`n`r`nWeiter?"
+    if ([Windows.Forms.MessageBox]::Show($Owner, $q, 'Arbeitsspeicher testen', 'YesNo', 'Question') -ne 'Yes') { return }
+    try { Start-Process -FilePath $exe -ErrorAction Stop | Out-Null }
+    catch { [Windows.Forms.MessageBox]::Show($Owner, $_.Exception.Message, 'Speicherdiagnose konnte nicht gestartet werden', 'OK', 'Error') | Out-Null; return }
+    $record = Register-SessionTask -Task 'Arbeitsspeichertest (Windows-Speicherdiagnose)' -Status 'Gestartet – der Test läuft beim nächsten Neustart; Ergebnis zeigt danach die Systemdiagnose.' -LogPath '' -ExitCode 0
+    $record.StartedAt = Get-Date; $record.FinishedAt = Get-Date
+}
+
+function Get-MemoryDiagnosticResult {
+    # Letztes Ergebnis der Windows-Speicherdiagnose (Ereignisse von MemoryDiagnostics-Results, sprachunabhängig über den Text).
+    param([int]$Days = 60)
+    try { $ev = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-MemoryDiagnostics-Results'; StartTime = (Get-Date).AddDays(-$Days) } -MaxEvents 20 -ErrorAction Stop) } catch { return $null }
+    if (-not $ev.Count) { return $null }
+    $last = $ev | Sort-Object TimeCreated -Descending | Select-Object -First 1
+    $msg = ([string]$last.Message -replace '\s+', ' ').Trim()
+    $ok = ($msg -match '(?i)no errors|keine Fehler')
+    return [pscustomobject]@{ Time = $last.TimeCreated; Ok = $ok; Failed = (-not $ok -and $msg -match '(?i)error|Fehler'); Message = $msg }
+}
+
+function Get-YCruncherStressResult {
+    # Wertet das Protokoll von "y-cruncher stress" aus: Tests, bestandene Tests, Fehlerzeilen, regulär beendet.
+    param([string]$Path)
+    $r = [pscustomobject]@{ Exists = $false; Tests = 0; Passed = 0; Errors = @(); Finished = $false; Iterations = 0 }
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $r }
+    $r.Exists = $true
+    $lines = @()
+    try {
+        $fs = [IO.FileStream]::new($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]'ReadWrite,Delete')
+        try { $lines = (New-Object IO.StreamReader($fs, [Text.Encoding]::UTF8)).ReadToEnd() -split "`r?`n" } finally { $fs.Dispose() }
+    } catch { return $r }
+    $errors = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($l in $lines) {
+        if ($l -match '^\s*Iteration:\s*\d+') { $r.Iterations++ }
+        elseif ($l -match '^\s*Running\s+(\S+):\s*(.*)$') { $r.Tests++; if ($Matches[2] -match '^Passed') { $r.Passed++ } else { [void]$errors.Add($l.Trim()) } }
+        elseif ($l -match '(?i)\b(error|errors|failed|failure|mismatch|exception|incorrect)\b' -and $l -notmatch '(?i)Stop on Error|pause on errors') { [void]$errors.Add($l.Trim()) }
+        if ($l -match '(?i)Test Finished') { $r.Finished = $true }
+    }
+    $r.Errors = @($errors | Select-Object -First 5)
+    return $r
+}
+
+function Complete-CpuStressRun {
+    # Ergebnis eines beendeten CPU-Belastungstests auswerten bzw. abfragen und in die Sitzung eintragen.
+    param($Run)
+    $script:CpuStressRun = $null
+    $minutes = [int][Math]::Round(((Get-Date) - $Run.Started).TotalMinutes)
+    $errorFound = $null; $detail = ''
+    if ($Run.Id -eq 'tool_ycruncher') {
+        $yc = Get-YCruncherStressResult -Path $Run.Log
+        if (-not $yc.Exists -or -not $yc.Tests) { $detail = 'kein auswertbares Protokoll' }
+        elseif ($yc.Errors.Count) { $errorFound = $true; $detail = ('{0} von {1} Testläufen fehlerhaft: {2}' -f ($yc.Tests - $yc.Passed), $yc.Tests, ($yc.Errors -join ' | ')) }
+        elseif ($yc.Finished) { $errorFound = $false; $detail = ('{0} Testläufe in {1} Durchgängen bestanden' -f $yc.Passed, $yc.Iterations) }
+        else { $detail = ('vorzeitig beendet nach {0} bestandenen Testläufen' -f $yc.Passed) }
+        if ($null -eq $errorFound) {
+            # Vorzeitig geschlossen: Absturz/Einfrieren der CPU oder vom Techniker abgebrochen? -> nachfragen
+            $q = "y-cruncher wurde nach {0} Minuten vorzeitig beendet ({1}).`r`n`r`nIst das Testfenster abgestürzt bzw. hat der PC sich aufgehängt (= Fehler)?`r`n`r`nJa = Absturz/Fehler   Nein = von Hand abgebrochen" -f $minutes, $detail
+            $a = [Windows.Forms.MessageBox]::Show($Run.Owner, $q, 'CPU-Belastungstest – Ergebnis', 'YesNo', 'Question', 'Button2')
+            if ($a -eq 'Yes') { $errorFound = $true; $detail += '; laut Techniker Absturz' } else { $errorFound = $false; $detail += '; von Hand abgebrochen' }
+        }
+    } else {
+        $found = @()
+        if (Test-Path -LiteralPath $Run.Results) {
+            try {
+                $fs = [IO.FileStream]::new($Run.Results, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]'ReadWrite,Delete')
+                try { [void]$fs.Seek([Math]::Min([int64]$Run.ResultsStart, $fs.Length), 'Begin'); $new = (New-Object IO.StreamReader($fs)).ReadToEnd() } finally { $fs.Dispose() }
+                $found = @(($new -split "`r?`n") | Where-Object { $_ -match '(?i)fatal error|round ?off|hardware failure|possible hardware|torture test.*(error|fail)|expected .* got|SUM\(INPUTS\) != SUM\(OUTPUTS\)' } | Select-Object -First 3)
+            } catch {}
+        }
+        $q = "Prime95 wurde nach {0} Minuten beendet.`r`n`r`n" -f $minutes
+        if ($found.Count) { $q += "In results.txt stehen Fehler:`r`n" + ($found -join "`r`n") + "`r`n`r`n" }
+        $q += "Hat der Test Fehler ('FATAL ERROR', 'ROUND OFF', 'Hardware failure'), einen gestoppten Worker oder einen Absturz gezeigt?`r`n`r`nJa = Fehler   Nein = ohne Fehler   Abbrechen = nicht eintragen"
+        $a = [Windows.Forms.MessageBox]::Show($Run.Owner, $q, 'CPU-Belastungstest – Ergebnis', 'YesNoCancel', 'Question', $(if ($found.Count) { 'Button1' } else { 'Button2' }))
+        if ($a -eq 'Cancel') { return }
+        $errorFound = ($a -eq 'Yes'); $detail = $(if ($found.Count) { 'results.txt: ' + ($found -join ' | ') } else { '' })
+    }
+    $status = if ($errorFound) { 'FEHLER: Rechenfehler bzw. Absturz im Belastungstest ({0} min{1}) – CPU instabil bzw. geschädigt: BIOS-Stand, Temperatur und Arbeitsspeicher prüfen, sonst Garantie.' -f $minutes, $(if ($detail) { '; ' + $detail } else { '' }) }
+              elseif ($minutes -lt 20) { 'Ohne Fehler, aber nur {0} min{1} – für eine sichere Aussage 30–60 min testen.' -f $minutes, $(if ($detail) { ' (' + $detail + ')' } else { '' }) }
+              else { 'Erfolgreich: {0} min ohne Rechenfehler{1}.' -f $minutes, $(if ($detail) { ' (' + $detail + ')' } else { '' }) }
+    $record = Register-SessionTask -Task ('CPU-Belastungstest ({0})' -f $Run.Name) -Status $status -LogPath '' -ExitCode $(if ($errorFound) { 2 } else { 0 })
+    $record.StartedAt = $Run.Started; $record.FinishedAt = Get-Date
+    $icon = if ($errorFound) { 'Warning' } else { 'Information' }
+    [Windows.Forms.MessageBox]::Show($Run.Owner, $status, ('CPU-Belastungstest ({0})' -f $Run.Name), 'OK', $icon) | Out-Null
+}
+
+function Write-TaskLog {
+    param([Parameter(Mandatory=$true)][AllowEmptyString()][string]$Text)
+    $line = '[{0}] {1}' -f (Get-Date -Format 'HH:mm:ss'), $Text
+    if (-not $script:LogPath) { return }
+    # Das GUI liest das Protokoll parallel; bei kurzzeitig gesperrter Datei (z. B. Virenscanner) erneut versuchen.
+    for ($attempt = 1; $attempt -le 5; $attempt++) {
+        try { [IO.File]::AppendAllText($script:LogPath, $line + [Environment]::NewLine, $script:Utf8NoBom); return }
+        catch [IO.IOException] { Start-Sleep -Milliseconds 50 }
+    }
+}
+
+function Add-TaskIssue {
+    # Merkt eine Warnung; die Aufgabe endet dann mit Code 2 ("Abgeschlossen mit Warnungen").
+    param([Parameter(Mandatory=$true)][string]$Text)
+    [void]$script:TaskIssues.Add($Text)
+    Write-TaskLog "WARNUNG: $Text"
+}
+
+function ConvertTo-ProcessArgument {
+    param([AllowEmptyString()][string]$Value)
+    if ($null -eq $Value) { $Value = '' }
+    if ($Value.Length -gt 0 -and $Value -notmatch '[\s"]') { return $Value }
+
+    $builder = [Text.StringBuilder]::new()
+    [void]$builder.Append('"')
+    $slashes = 0
+    foreach ($character in $Value.ToCharArray()) {
+        if ($character -eq '\') { $slashes++; continue }
+        if ($character -eq '"') {
+            if ($slashes -gt 0) { [void]$builder.Append(('\' * (2 * $slashes))) }
+            [void]$builder.Append('\"')
+        } else {
+            if ($slashes -gt 0) { [void]$builder.Append(('\' * $slashes)) }
+            [void]$builder.Append($character)
+        }
+        $slashes = 0
+    }
+    if ($slashes -gt 0) { [void]$builder.Append(('\' * (2 * $slashes))) }
+    [void]$builder.Append('"')
+    return $builder.ToString()
+}
+
+function Join-ProcessArguments {
+    param([string[]]$Arguments)
+    return (($Arguments | ForEach-Object { ConvertTo-ProcessArgument ([string]$_) }) -join ' ')
+}
+
+function Get-OemEncoding {
+    # Konsolenprogramme (DISM, CHKDSK, Robocopy, manage-bde) schreiben umgeleitet in der OEM-Codepage (z. B. 850).
+    if ($script:OemEncoding) { return $script:OemEncoding }
+    try {
+        $codePage = [int](Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Nls\CodePage' -ErrorAction Stop).OEMCP
+        $script:OemEncoding = [Text.Encoding]::GetEncoding($codePage)
+    } catch { $script:OemEncoding = [Text.Encoding]::GetEncoding(850) }
+    return $script:OemEncoding
+}
+
+function Invoke-NativeCommand {
+    param(
+        [Parameter(Mandatory=$true)][string]$FilePath,
+        [Parameter(Mandatory=$true)][string[]]$Arguments,
+        [string]$Name = $FilePath,
+        # Oem: DISM, Robocopy, manage-bde | Ansi: CHKDSK (schreibt umgeleitet in der ANSI-Codepage) | Unicode: SFC
+        [ValidateSet('Oem','Ansi','Unicode')][string]$OutputEncoding = 'Oem',
+        [int[]]$SuccessCodes = @(0),
+        [scriptblock]$OnLine,
+        [switch]$NoIssue
+    )
+
+    if (-not (Test-Path -LiteralPath $FilePath -PathType Leaf)) {
+        Add-TaskIssue "Befehl nicht gefunden: $FilePath"
+        return 1
+    }
+
+    Write-TaskLog ("Starte: {0} {1}" -f $Name, ($Arguments -join ' '))
+    $encoding = switch ($OutputEncoding) { 'Unicode' { [Text.Encoding]::Unicode } 'Ansi' { [Text.Encoding]::Default } default { Get-OemEncoding } }
+    $startInfo = [Diagnostics.ProcessStartInfo]::new()
+    $startInfo.FileName = $FilePath
+    $startInfo.Arguments = Join-ProcessArguments $Arguments
+    $startInfo.UseShellExecute = $false
+    $startInfo.CreateNoWindow = $true
+    $startInfo.RedirectStandardOutput = $true
+    $startInfo.RedirectStandardError = $true
+    $startInfo.StandardOutputEncoding = $encoding
+    $startInfo.StandardErrorEncoding = $encoding
+
+    $process = [Diagnostics.Process]::new()
+    $process.StartInfo = $startInfo
+    try {
+        [void]$process.Start()
+        $stderrTask = $process.StandardError.ReadToEndAsync()
+        # Ausgabe zeilenweise und sofort protokollieren, damit das Fortschrittsfenster live mitläuft.
+        # Fortschrittszeilen (DISM-Balken, "Überprüfung 45 % abgeschlossen" …) nur in 10-%-Schritten, bei Stillstand
+        # höchstens alle 2 Minuten (RestoreHealth stand 10 min bei 63 % -> 60 gleiche Zeilen).
+        $lastProgress = [datetime]::MinValue; $lastBucket = -1; $lastPercent = ''
+        $oemEncoding = Get-OemEncoding
+        while ($null -ne ($line = $process.StandardOutput.ReadLine())) {
+            $text = ($line -replace "`0", '').Trim()
+            if ([string]::IsNullOrWhiteSpace($text)) { continue }
+            # Manche Windows-Versionen geben CHKDSK im laufenden Windows in der ANSI- statt der OEM-Codepage aus
+            # (beides in der Praxis gesehen; falsch gelesen z. B. "Datensõtze", "³berpr³ft"). Diese Zeichen kommen in
+            # echtem deutschem OEM-Text nicht vor -> Zeile als ANSI neu dekodieren.
+            if ($OutputEncoding -eq 'Oem' -and $text -match '[õ³▀▄÷]') { try { $text = [Text.Encoding]::Default.GetString($oemEncoding.GetBytes($text)) } catch {} }
+            if ($text -match '\d\s?%' -and $text.Length -lt 160) {
+                $percentText = ''; $bucket = -1
+                $percentMatches = [regex]::Matches($text, '(\d{1,3})(?:[.,]\d+)?\s?%')
+                if ($percentMatches.Count) { $percentText = $percentMatches[$percentMatches.Count - 1].Value; $bucket = [int][Math]::Floor([int]$percentMatches[$percentMatches.Count - 1].Groups[1].Value / 10) }
+                $age = ((Get-Date) - $lastProgress).TotalSeconds
+                if ($bucket -ne $lastBucket -or ($age -ge 120 -and $percentText -ne $lastPercent)) {
+                    Write-TaskLog ('Fortschritt: {0}' -f ($text -replace '[\[\]=]+', ' ' -replace '\s{2,}', ' ').Trim())
+                    $lastProgress = Get-Date; $lastBucket = $bucket; $lastPercent = $percentText
+                }
+                continue
+            }
+            if ($OnLine) { & $OnLine $text }
+            Write-TaskLog $text
+        }
+        $process.WaitForExit()
+        $stderr = $stderrTask.GetAwaiter().GetResult()
+        foreach ($errorLine in ($stderr -split "`r?`n")) {
+            $errorText = ($errorLine -replace "`0", '').Trim()
+            if ($errorText) { Write-TaskLog "STDERR: $errorText" }
+        }
+        $exitCode = [int]$process.ExitCode
+        Write-TaskLog ("{0} beendet mit Code {1}." -f $Name, $exitCode)
+        if (-not $NoIssue -and $exitCode -notin $SuccessCodes) { Add-TaskIssue ("{0} meldete Rückgabecode {1}." -f $Name, $exitCode) }
+        return $exitCode
+    } catch {
+        Add-TaskIssue ("{0} konnte nicht ausgeführt werden: {1}" -f $Name, $_.Exception.Message)
+        return 1
+    } finally {
+        $process.Dispose()
+    }
+}
+
+# Wertet DISM-Meldungen aus: ein beschädigter Komponentenspeicher oder eine fehlende Reparaturquelle wird als Warnung gemeldet.
+$script:DismFindingCheck = {
+    param($text)
+    if ($text -match '(?i)(component store is repairable|Komponentenspeicher kann repariert werden)') {
+        Add-TaskIssue 'DISM: Der Komponentenspeicher ist beschädigt, aber reparierbar – "Windows reparieren" ausführen.'
+    } elseif ($text -match '(?i)(component store cannot be repaired|Komponentenspeicher kann nicht repariert werden)') {
+        Add-TaskIssue 'DISM: Der Komponentenspeicher kann nicht repariert werden – eine Reparaturinstallation (Inplace-Upgrade) ist nötig.'
+    } elseif ($text -match '(?i)0x800f081f|0x800f0906|0x800f0915|0x800f0950') {
+        Add-TaskIssue ('DISM fand keine Reparaturquelle ({0}): Internetverbindung und Windows Update prüfen oder ein Installationsmedium derselben Windows-Version als Quelle verwenden. Bei Insider-Builds stellt Windows Update oft keine Quelle bereit.' -f $Matches[0])
+    }
+}
+
+function Get-WindowsToolPath {
+    param([Parameter(Mandatory=$true)][string]$Name)
+    # Aus einem 32-Bit-Prozess auf 64-Bit-Windows zeigt System32 auf SysWOW64; Sysnative liefert die echten 64-Bit-Programme.
+    if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) { return Join-Path $env:WINDIR ("Sysnative\{0}" -f $Name) }
+    return Join-Path $env:WINDIR ("System32\{0}" -f $Name)
+}
+
+# ---------------------------------------------------------------------------
+# Benutzerkontext: Das Kit läuft erhöht. Wurde die UAC-Abfrage mit einem anderen
+# (Admin-)Konto bestätigt, zeigen $env:USERPROFILE/APPDATA/TEMP auf dieses Konto
+# und nicht auf den angemeldeten Kunden. Deshalb wird der Benutzer an der Konsole
+# (Besitzer von explorer.exe in dieser Sitzung) ermittelt.
+# ---------------------------------------------------------------------------
+
+function Get-UserContext {
+    param([Parameter(Mandatory=$true)][string]$Sid)
+    $currentSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $isCurrent = ($Sid -eq $currentSid)
+    $profilePath = $null
+    try { $profilePath = [string](Get-ItemProperty -LiteralPath "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$Sid" -ErrorAction Stop).ProfileImagePath } catch {}
+    if ($profilePath) { $profilePath = [Environment]::ExpandEnvironmentVariables($profilePath).TrimEnd('\') }
+    if (-not $profilePath -and $isCurrent) { $profilePath = $env:USERPROFILE }
+    if (-not $profilePath) { throw "Profilordner für SID $Sid nicht ermittelbar." }
+    $name = $Sid
+    try { $name = ([Security.Principal.SecurityIdentifier]::new($Sid)).Translate([Security.Principal.NTAccount]).Value } catch {}
+
+    $oneDrive = @{}
+    $environmentKey = "Registry::HKEY_USERS\$Sid\Environment"
+    if (Test-Path -LiteralPath $environmentKey) {
+        try {
+            $environment = Get-ItemProperty -LiteralPath $environmentKey -ErrorAction Stop
+            foreach ($variable in 'OneDrive','OneDriveConsumer','OneDriveCommercial') { if ($environment.$variable) { $oneDrive[$variable] = [string]$environment.$variable } }
+        } catch {}
+    }
+    if ($isCurrent) {
+        foreach ($variable in 'OneDrive','OneDriveConsumer','OneDriveCommercial') {
+            $value = [Environment]::GetEnvironmentVariable($variable)
+            if ($value -and -not $oneDrive.ContainsKey($variable)) { $oneDrive[$variable] = $value }
+        }
+    }
+    return [pscustomobject]@{ Sid=$Sid; Name=$name; ProfilePath=$profilePath; IsCurrent=$isCurrent; OneDrive=$oneDrive }
+}
+
+function Get-InteractiveUser {
+    $sid = $null
+    try {
+        $sessionId = [Diagnostics.Process]::GetCurrentProcess().SessionId
+        foreach ($explorer in @(Get-CimInstance -ClassName Win32_Process -Filter "Name='explorer.exe'" -ErrorAction Stop | Where-Object { $_.SessionId -eq $sessionId })) {
+            $owner = Invoke-CimMethod -InputObject $explorer -MethodName GetOwnerSid -ErrorAction Stop
+            if ($owner.ReturnValue -eq 0 -and $owner.Sid) { $sid = [string]$owner.Sid; break }
+        }
+    } catch {}
+    if (-not $sid) { $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value }
+    try { return Get-UserContext -Sid $sid }
+    catch { return Get-UserContext -Sid ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value) }
+}
+
+function Get-TaskUser {
+    if ($TargetUserSid) { return Get-UserContext -Sid $TargetUserSid }
+    return Get-InteractiveUser
+}
+
+$script:ShellFolderMap = @(
+    [pscustomobject]@{ Name='Desktop';   Value='Desktop';     Default='Desktop' },
+    [pscustomobject]@{ Name='Dokumente'; Value='Personal';    Default='Documents' },
+    [pscustomobject]@{ Name='Bilder';    Value='My Pictures'; Default='Pictures' },
+    [pscustomobject]@{ Name='Musik';     Value='My Music';    Default='Music' },
+    [pscustomobject]@{ Name='Videos';    Value='My Video';    Default='Videos' },
+    [pscustomobject]@{ Name='Downloads'; Value='{374DE290-123F-4565-9164-39C4925E467B}'; Default='Downloads' }
+)
+
+function Read-ShellFolderValues {
+    param([Parameter(Mandatory=$true)][string]$HiveName)
+    $result = @{}
+    $key = [Microsoft.Win32.Registry]::Users.OpenSubKey("$HiveName\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders")
+    if (-not $key) { return $result }
+    try {
+        foreach ($item in $script:ShellFolderMap) {
+            $value = [string]$key.GetValue($item.Value, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+            if ($value) { $result[$item.Name] = $value }
+        }
+        foreach ($valueName in 'AppData','Local AppData') {
+            $value = [string]$key.GetValue($valueName, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+            if ($value) { $result[$valueName] = $value }
+        }
+    } finally { $key.Close() }
+    return $result
+}
+
+function Get-ProfileShellFolderValues {
+    # Angemeldete Profile direkt unter HKEY_USERS lesen, sonst NTUSER.DAT vorübergehend einhängen.
+    param([Parameter(Mandatory=$true)][string]$ProfilePath,[string]$Sid)
+    $ErrorActionPreference = 'Continue'
+    if ($Sid -and (Test-Path -LiteralPath "Registry::HKEY_USERS\$Sid")) {
+        try { return Read-ShellFolderValues -HiveName $Sid } catch { Write-TaskLog ("Shell-Ordner von {0} nicht lesbar: {1}" -f $ProfilePath, $_.Exception.Message); return @{} }
+    }
+    $hivePath = Join-Path $ProfilePath 'NTUSER.DAT'
+    if (-not (Test-Path -LiteralPath $hivePath -PathType Leaf)) { return @{} }
+    $hive = 'SSK_{0}_{1}' -f $PID, ([guid]::NewGuid().ToString('N').Substring(0,8))
+    $reg = Get-WindowsToolPath 'reg.exe'
+    $null = & $reg load "HKU\$hive" $hivePath 2>&1
+    if ($LASTEXITCODE -ne 0) { Write-TaskLog "Registry des Profils $ProfilePath nicht ladbar (Profil evtl. in Benutzung)."; return @{} }
+    try { return Read-ShellFolderValues -HiveName $hive }
+    catch { Write-TaskLog ("Shell-Ordner von {0} nicht lesbar: {1}" -f $ProfilePath, $_.Exception.Message); return @{} }
+    finally {
+        [gc]::Collect(); [gc]::WaitForPendingFinalizers()
+        $null = & $reg unload "HKU\$hive" 2>&1
+        if ($LASTEXITCODE -ne 0) { Add-TaskIssue "Registry-Hive HKU\$hive konnte nicht entladen werden." }
+    }
+}
+
+function Resolve-ProfileFolderPath {
+    # Wandelt einen Registry-Pfad in einen echten Pfad um. Bei einer eingebundenen Kundenplatte (WindowsRoot)
+    # beziehen sich C:\ und %SystemDrive% auf deren Laufwerk.
+    param([string]$RawPath,[Parameter(Mandatory=$true)][string]$ProfilePath,[string]$WindowsRoot)
+    if ([string]::IsNullOrWhiteSpace($RawPath)) { return $null }
+    $path = $RawPath.Trim().Trim('"')
+    if ($WindowsRoot) {
+        $root = $WindowsRoot.TrimEnd('\')
+        if ($path -match '(?i)^C:(\\.*)?$') { $path = $root + $Matches[1] }
+        $path = [regex]::Replace($path, '%SystemDrive%', $root.Replace('$','$$'), [Text.RegularExpressions.RegexOptions]::IgnoreCase)
+    }
+    $path = [regex]::Replace($path, '%USERPROFILE%', $ProfilePath.TrimEnd('\').Replace('$','$$'), [Text.RegularExpressions.RegexOptions]::IgnoreCase)
+    if (-not $WindowsRoot) { $path = [Environment]::ExpandEnvironmentVariables($path) }
+    return ($path -replace '(?<!^)\\{2,}', '\').TrimEnd('\')
+}
+
+function Get-ProfileSidMap {
+    $map = @{}
+    try {
+        foreach ($key in Get-ChildItem -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList' -ErrorAction Stop) {
+            $path = [string](Get-ItemProperty -LiteralPath $key.PSPath -ErrorAction SilentlyContinue).ProfileImagePath
+            if ($path) { $map[[Environment]::ExpandEnvironmentVariables($path).TrimEnd('\').ToLowerInvariant()] = $key.PSChildName }
+        }
+    } catch {}
+    return $map
+}
+
+# ---------------------------------------------------------------------------
+# Diagnose und Leistung
+# ---------------------------------------------------------------------------
+
+$script:ExternalBusTypes = @('USB','SD','MMC','1394','iSCSI','Fibre Channel','Virtual','File Backed Virtual')
+
+function Get-InternalDiskInfo {
+    # Im Gerät verbaute Datenträger – ohne USB-Sticks/-Platten (auch den Service-Stick), Speicherkarten und virtuelle Platten.
+    # Grundlage für Berichtskopf und alle Diagnosen. Known = $false: Storage-Anbieter nicht lesbar -> nichts ausfiltern.
+    if ($null -ne $script:InternalDiskCache) { return $script:InternalDiskCache }
+    $numbers = @(); $letters = @(); $serials = @(); $models = @(); $known = $false
+    try {
+        foreach ($disk in @(Get-Disk -ErrorAction Stop)) {
+            $external = ([string]$disk.BusType -in $script:ExternalBusTypes) -or ([string]$disk.Path -match '(?i)usbstor')
+            if ($external -and -not ($disk.IsSystem -or $disk.IsBoot)) { continue }
+            $numbers += [int]$disk.Number
+            if ($disk.SerialNumber) { $serials += ([string]$disk.SerialNumber -replace '[\s._-]', '').ToUpperInvariant() }
+            if ($disk.FriendlyName) { $models += ([string]$disk.FriendlyName).Trim() }
+        }
+        $known = $true
+        foreach ($partition in @(Get-Partition -ErrorAction Stop | Where-Object { $_.DriveLetter -and [int]$_.DiskNumber -in $numbers })) { $letters += ([string]$partition.DriveLetter).ToUpperInvariant() }
+    } catch {}
+    $script:InternalDiskCache = [pscustomobject]@{ Known = $known; Numbers = $numbers; Letters = @($letters | Select-Object -Unique); Serials = $serials; Models = $models }
+    return $script:InternalDiskCache
+}
+
+function Test-InternalDriveLetter {
+    param([string]$Letter)
+    $internal = Get-InternalDiskInfo
+    if (-not $internal.Known -or -not $Letter) { return $true }
+    return ($Letter.Substring(0, 1).ToUpperInvariant() -in $internal.Letters)
+}
+
+function Invoke-SmartCheck {
+    # SMART-Werte der im Gerät verbauten Datenträger über das mitgelieferte CrystalDiskInfo (/CopyExit erzeugt DiskInfo.txt).
+    # USB-Sticks/-Platten (auch der Service-Stick) werden nicht bewertet.
+    $exe = Join-Path $PSScriptRoot $script:ToolPaths['tool_crystaldiskinfo']
+    if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { Write-TaskLog "SMART: CrystalDiskInfo nicht gefunden ($exe)."; return }
+    $work = Split-Path -Parent $exe
+    try {
+        $probe = Join-Path $work ('ssk_{0}.tmp' -f [guid]::NewGuid().ToString('N'))
+        [IO.File]::WriteAllText($probe, 'x'); Remove-Item -LiteralPath $probe -Force -ErrorAction Stop
+    } catch {
+        # Schreibgeschützter Speicherort (z. B. CD/ISO): Programmordner in den Temp-Ordner kopieren.
+        $copy = Join-Path ([IO.Path]::GetTempPath()) 'SSK_CrystalDiskInfo'
+        if (-not (Test-Path -LiteralPath (Join-Path $copy (Split-Path -Leaf $exe)))) { Copy-Item -LiteralPath $work -Destination $copy -Recurse -Force -ErrorAction SilentlyContinue }
+        $work = $copy
+    }
+    $report = Join-Path $work 'DiskInfo.txt'
+    Remove-Item -LiteralPath $report -Force -ErrorAction SilentlyContinue
+    try {
+        $process = Start-Process -FilePath (Join-Path $work (Split-Path -Leaf $exe)) -ArgumentList '/CopyExit' -WorkingDirectory $work -WindowStyle Hidden -PassThru -ErrorAction Stop
+        if (-not $process.WaitForExit(180000)) { try { $process.Kill() } catch {}; Write-TaskLog 'SMART: CrystalDiskInfo reagiert nicht (Zeitlimit 3 Minuten).'; return }
+    } catch { Write-TaskLog ("SMART: CrystalDiskInfo konnte nicht gestartet werden: {0}" -f $_.Exception.Message); return }
+    if (-not (Test-Path -LiteralPath $report -PathType Leaf)) { Write-TaskLog 'SMART: CrystalDiskInfo hat keinen Bericht erzeugt.'; return }
+    # Bericht von CrystalDiskInfo zum Termin legen; den Verlauf (Smart\<Modell+Seriennummer>) nicht im Tools-Ordner sammeln.
+    $reportLines = @(Get-Content -LiteralPath $report -Encoding UTF8 -ErrorAction SilentlyContinue)
+    if ($script:LogPath) { try { Copy-Item -LiteralPath $report -Destination (Join-Path (Split-Path -Parent $script:LogPath) ([IO.Path]::GetFileNameWithoutExtension($script:LogPath) + '_SMART_CrystalDiskInfo.txt')) -Force -ErrorAction Stop; Write-TaskLog 'SMART: Bericht von CrystalDiskInfo im Protokollordner abgelegt.' } catch {} }
+    foreach ($leftover in (Join-Path $work 'Smart'), $report) { if (Test-Path -LiteralPath $leftover) { Remove-Item -LiteralPath $leftover -Recurse -Force -ErrorAction SilentlyContinue } }
+
+    $blocks = New-Object 'System.Collections.Generic.List[object]'; $current = $null
+    foreach ($line in $reportLines) {
+        if ([string]$line -match '^\s*\(\d+\)\s+\S') { $current = @{}; [void]$blocks.Add($current); continue }
+        if ($current -and [string]$line -match '^\s*([A-Za-z][A-Za-z \-/]*?)\s*:\s*(.*\S)\s*$') { if (-not $current.ContainsKey($Matches[1])) { $current[$Matches[1]] = $Matches[2] } }
+    }
+    $disks = @($blocks | Where-Object { $_.ContainsKey('Model') })
+    if (-not $disks.Count) { Write-TaskLog 'SMART: keine Datenträger mit SMART-Daten erkannt (z. B. RAID-Controller oder virtuelle Platte).'; return }
+    $internal = Get-InternalDiskInfo
+    if ($internal.Known) {
+        $skipped = 0
+        $disks = @($disks | Where-Object {
+            $blockLetters = @([regex]::Matches([string]$_['Drive Letter'], '([A-Za-z]):') | ForEach-Object { $_.Groups[1].Value.ToUpperInvariant() })
+            $serial = ([string]$_['Serial Number'] -replace '[\s._-]', '').ToUpperInvariant()
+            $model = ([string]$_['Model']).Trim()
+            $isInternal = (@($blockLetters | Where-Object { $_ -in $internal.Letters }).Count -gt 0) -or
+                ($serial -and @($internal.Serials | Where-Object { $_ -and ($_.Contains($serial) -or $serial.Contains($_)) }).Count -gt 0) -or
+                (-not $blockLetters.Count -and $model -and @($internal.Models | Where-Object { $_ -eq $model }).Count -gt 0)
+            if (-not $isInternal) { $skipped++ }
+            $isInternal
+        })
+        if ($skipped) { Write-TaskLog ("SMART: {0} externe(r) Datenträger (USB-Stick/-Platte, Service-Stick) nicht bewertet." -f $skipped) }
+        if (-not $disks.Count) { Write-TaskLog 'SMART: keine im Gerät verbauten Datenträger mit SMART-Daten erkannt.'; return }
+    }
+    foreach ($disk in $disks) {
+        $health = [string]$disk['Health Status']
+        Write-TaskLog ("SMART: {0} | Zustand: {1} | Temperatur: {2} | Betriebsstunden: {3} | Laufwerke: {4}" -f $disk['Model'], $health, $disk['Temperature'], $disk['Power On Hours'], $(if ([string]$disk['Drive Letter']) { $disk['Drive Letter'] } else { 'kein Laufwerksbuchstabe' }))
+        if ($health -match '(?i)^(bad|schlecht)') { Add-TaskIssue ("SMART: Datenträger {0} ist in SCHLECHTEM Zustand – Daten sichern, Austausch empfohlen." -f $disk['Model']) }
+        elseif ($health -match '(?i)^(caution|vorsicht)') { Add-TaskIssue ("SMART: Datenträger {0} meldet VORSICHT – Zustand beobachten, Datensicherung empfohlen." -f $disk['Model']) }
+    }
+}
+
+function ConvertTo-KitCustomerFinding {
+    # Eindeutiger Befund in verständlichen Worten zu einer Empfehlung, sonst '' (nur Eindeutiges für den Kundenbericht).
+    param([string]$Text)
+    switch -Regex ($Text) {
+        'Verdacht auf geschädigte CPU' { return 'Die Abstürze passen zu einem bekannten, vom Hersteller bestätigten Schaden dieser Intel-Prozessorserie. Ob der Prozessor bereits geschädigt ist, klärt ein Belastungstest.' }
+        'Arbeitsspeicher defekt' { return 'Der Arbeitsspeicher ist defekt – der Speichertest hat Fehler gefunden.' }
+        'Windows 10 ohne Sicherheitsupdates' { return 'Auf dem Computer läuft Windows 10. Es erhält seit Oktober 2025 keine regulären Sicherheitsupdates mehr.' }
+        'Akku stark verschlissen|Akku verschlissen' { return 'Der Akku hat deutlich an Kapazität verloren – die Laufzeit ist kürzer als im Neuzustand.' }
+        'Secure-Boot-Zertifikate 2023' { return 'Die Sicherheitszertifikate für den Windows-Start (Secure Boot) sind veraltet; neue Sicherheitsupdates für den Startvorgang kommen so nicht an.' }
+        'Windows ist nicht aktiviert' { return 'Windows ist nicht aktiviert.' }
+        'Bluescreens durch Treiber' { return 'Ein Gerätetreiber hat Abstürze (Bluescreens) verursacht.' }
+        'Grafiktreiber fehlt' { return 'Der Grafiktreiber fehlt – die Bildschirmdarstellung ist eingeschränkt.' }
+        'Treiber fehlen für' { return 'Für einzelne Geräte ist kein Treiber installiert.' }
+        'mit Treiberfehler' { return 'Mindestens ein Gerät funktioniert wegen eines Treiberproblems nicht richtig.' }
+        'Treiber-Update\(s\) bei Windows Update' { return 'Für einzelne Geräte stehen neuere Treiber bereit.' }
+        'Treiber nicht signiert' { return 'Es ist ein Treiber ohne gültige digitale Signatur installiert.' }
+        'Fehlgeschlagene Treiberinstallationen' { return 'Einzelne Treiberinstallationen sind fehlgeschlagen.' }
+        'Einfrieren belegt' { return 'Der Computer friert ein und musste mehrfach hart ausgeschaltet werden.' }
+        'Abstürze beim Energiesparen' { return 'Der Computer stürzt beim Energiesparen bzw. Aufwachen ab.' }
+        'Hardwarefehler \(WHEA\)' { return 'Windows hat Hardwarefehler (Prozessor, Arbeitsspeicher oder Mainboard) protokolliert.' }
+        'Grafiktreiber stürzt ab' { return 'Der Grafiktreiber stürzt wiederholt ab.' }
+        'Arbeitsspeicher wird knapp' { return 'Der Arbeitsspeicher reicht zeitweise nicht aus.' }
+        'Zeitüberschreitungen interner' { return 'Die Festplatte reagiert zeitweise nicht – der Computer hängt dann.' }
+        'Programm hängt häufig|Explorer hängt häufig' { return 'Einzelne Programme reagieren häufig nicht mehr.' }
+        'drohenden Ausfall|SCHLECHT' { return 'Die Festplatte meldet einen drohenden Ausfall. Ihre Daten sind gefährdet.' }
+        'Festplatte \(HDD\)' { return 'Windows liegt auf einer älteren, langsamen Festplatte (HDD).' }
+        'Arbeitsspeicher – für|GB Arbeitsspeicher' { return 'Der Arbeitsspeicher reicht für diese Windows-Version nicht aus.' }
+        'Arbeitsspeicher zu' { return 'Der Arbeitsspeicher ist dauerhaft fast voll.' }
+        'fast voll|GB frei auf' { return 'Die Festplatte ist fast voll.' }
+        'Sekunden zum Start' { return 'Windows startet sehr langsam.' }
+        'Programme starten automatisch' { return 'Zu viele Programme starten automatisch mit Windows.' }
+        'Mehrere Virenscanner' { return 'Zwei Virenschutzprogramme laufen gleichzeitig und bremsen sich gegenseitig.' }
+        'Firmware drosselt' { return 'Der Prozessor wird gebremst (Überhitzung oder Stromversorgung).' }
+        'Energiesparmodus' { return 'Der Energiesparmodus bremst den Computer.' }
+        'kein echter Neustart' { return 'Der Computer wurde lange nicht neu gestartet.' }
+        'Dateisystemfehler auf dem Systemlaufwerk|CHKDSK meldet' { return 'Auf der Festplatte wurden Fehler im Dateisystem festgestellt.' }
+        'Komponentenspeicher|Integritätsverletzungen|Systemdateien beschädigt' { return 'Windows-Systemdateien sind beschädigt.' }
+        'Ausstehende Update' { return 'Ein Windows-Update wartet auf seinen Abschluss.' }
+        'Bluescreen' { return 'Windows ist mit Bluescreens abgestürzt.' }
+        'Computerschutz ist aus|Computerschutz einschalten' { return 'Der Computerschutz (Wiederherstellungspunkte) ist ausgeschaltet.' }
+        'Wiederherstellungsumgebung' { return 'Die eingebaute Reparaturfunktion von Windows ist ausgeschaltet.' }
+        'Gerät\(e\) mit Fehler' { return 'Mindestens ein Gerät funktioniert nicht richtig (Treiberproblem).' }
+        'kommt als Ursache in Frage' { return 'Ein fehlerhaftes Windows-Update verursacht Probleme.' }
+        'dauerhaft eingestellt|Abgesicherten Modus beenden' { return 'Windows startet dauerhaft im abgesicherten Modus.' }
+    }
+    return ''
+}
+
+function ConvertTo-KitCustomerRepair {
+    param([string]$Text)
+    switch -Regex ($Text) {
+        'Verdacht auf geschädigte CPU' { return 'BIOS-Update und Belastungstest des Prozessors; bei Bestätigung Austausch über die Herstellergarantie' }
+        'Arbeitsspeicher defekt' { return 'Austausch des defekten Arbeitsspeichers' }
+        'erfüllt die Windows-11-Anforderungen nicht' { return 'Ersatz bzw. Aufrüstung des Geräts besprechen (Windows 11 ist so nicht möglich)' }
+        'Windows 11 nach BIOS-Einstellung' { return 'BIOS-Einstellungen anpassen und kostenloses Upgrade auf Windows 11' }
+        'Windows-11-Tauglichkeit unklar' { return 'Prüfen, ob ein Upgrade auf Windows 11 möglich ist' }
+        'Gerät ist Windows-11-tauglich' { return 'Kostenloses Upgrade auf Windows 11' }
+        'Akku stark verschlissen|Akku verschlissen' { return 'Austausch des Akkus' }
+        'Secure-Boot-Zertifikate 2023' { return 'Aktualisieren der Secure-Boot-Zertifikate (Windows-Update bzw. BIOS-Update)' }
+        'Windows ist nicht aktiviert' { return 'Windows-Aktivierung klären' }
+        'Grafiktreiber fehlt' { return 'Installation des passenden Grafiktreibers' }
+        'Bluescreens durch Treiber' { return 'Aktualisieren bzw. Neuinstallation des Treibers, der die Abstürze verursacht' }
+        'Einfrieren belegt' { return 'Prüfung von Kühlung, Arbeitsspeicher und Treibern' }
+        'Abstürze beim Energiesparen' { return 'Aktualisieren von Treibern und BIOS, Energieoptionen anpassen' }
+        'Hardwarefehler \(WHEA\)' { return 'Hardwaretest (Arbeitsspeicher, Temperatur) und BIOS-Update' }
+        'Grafiktreiber stürzt ab' { return 'Neuinstallation des Grafiktreibers' }
+        'Arbeitsspeicher wird knapp' { return 'Arbeitsspeicher aufrüsten bzw. Hintergrundprogramme reduzieren' }
+        'Zeitüberschreitungen interner' { return 'Prüfung von Festplatte, Anschluss und Speichertreibern' }
+        'Programm hängt häufig|Explorer hängt häufig' { return 'Aktualisieren bzw. Neuinstallation der betroffenen Programme' }
+        'drohenden Ausfall|SCHLECHT|Daten sichern, SMART' { return 'Sofortige Datensicherung und Austausch der Festplatte' }
+        'Festplatte \(HDD\)' { return 'Austausch der Festplatte gegen eine schnelle SSD' }
+        'RAM aufrüsten' { return 'Arbeitsspeicher aufrüsten' }
+        'Programme starten automatisch|Autostart' { return 'Unnötige Autostart-Programme abschalten' }
+        'Temp bereinigen|Speicher freigeben|fast voll' { return 'Festplatte aufräumen und Speicher freigeben' }
+        'Virenscanner' { return 'Zweites Virenschutzprogramm entfernen' }
+        'Firmware drosselt|Lüfter' { return 'Reinigung und Prüfung der Kühlung bzw. Stromversorgung' }
+        'Energiesparmodus' { return 'Energieplan auf „Ausbalanciert“ stellen' }
+        'kein echter Neustart|neu starten' { return 'Neustart des Computers' }
+        'Abgesicherten Modus beenden' { return 'Abgesicherten Modus beenden und normal starten' }
+        'Update entfernen' { return 'Entfernen des fehlerhaften Windows-Updates' }
+        'Windows reparieren|Komponentenspeicher|Integritätsverletzungen' { return 'Reparatur der Windows-Systemdateien' }
+        'Computerschutz' { return 'Computerschutz (Wiederherstellungspunkte) einschalten' }
+        'Wiederherstellungsumgebung' { return 'Windows-Reparaturfunktion wieder einschalten' }
+        'Systemwiederherstellung' { return 'Zurücksetzen von Windows auf einen früheren, funktionierenden Stand' }
+        'Treiber' { return 'Aktualisieren bzw. Neuinstallation der Gerätetreiber' }
+        'BitLocker' { return 'BitLocker-Wiederherstellungsschlüssel sichern' }
+    }
+    return ''
+}
+
+function Get-KitSteps {
+    # Schritt-für-Schritt-Anleitung für den Techniker zu einer Empfehlung.
+    param([string]$Text)
+    switch -Regex ($Text) {
+        'Verdacht auf geschädigte CPU' { return @('Gerät/Mainboard ermitteln, BIOS mit Intel-Mikrocode 0x12F (oder neuer) einspielen, danach „Intel Default Settings“, XMP testweise aus.','Arbeitsspeicher ausschließen: MemTest86 (mindestens 1 Durchlauf).','Belastungstest mit Fehlererkennung 30–60 min, Kit-Menü „CPU-Belastungstest“: y-cruncher (läuft und prüft automatisch), zusätzlich Prime95 Small FFTs; Temperatur mit HWMonitor. HeavyLoad genügt nicht (erkennt keine Rechenfehler).','Rechenfehler, neue WHEA-Ereignisse oder Abstürze im Alltag (Spiele, Entpacken) -> CPU geschädigt: Garantie über Händler bzw. Intel (um 2 Jahre verlängert; Kaufbeleg und CPU-Seriennummer bereithalten).','Test bestanden: Kunde beobachten lassen; bei erneuten Abstürzen Systemdiagnose wiederholen.') }
+        'Arbeitsspeicher defekt' { return @('Bestätigen mit MemTest86 vom USB-Stick (mindestens 1 Durchlauf), danach Riegel einzeln testen bzw. Steckplätze tauschen, um den defekten Riegel zu finden.','XMP/EXPO bzw. Übertaktung im BIOS testweise aus; bleibt der Fehler: Riegel ersetzen (Typ/Takt laut CPU-Z bzw. Herstellerangaben).','Danach Kit: „Hardwaretest (CPU/RAM)“ > Arbeitsspeicher testen, dann Systemdiagnose (Ergebnis „keine Fehler“).') }
+        'erfüllt die Windows-11-Anforderungen nicht' { return @('Mit dem Kunden besprechen: Windows 10 bekommt keine Sicherheitsupdates mehr – für Online-Banking/E-Mail nicht mehr empfehlenswert.','Optionen: neues Gerät (Daten per Kit „Datenumzug“ übernehmen) bzw. Aufrüstung (z. B. RAM, Datenträger). Windows 11 auf nicht unterstützter Hardware nur auf ausdrücklichen Wunsch (ohne Update-Garantie).') }
+        'Windows 10 ohne Sicherheitsupdates' { return @("Kit: 'Benutzerdaten sichern'.",'Offene BIOS-Punkte erledigen (TPM: Intel PTT/AMD fTPM einschalten; Legacy-BIOS: mbr2gpt /validate /allowFullOS, dann mbr2gpt /convert /allowFullOS, im BIOS auf UEFI umstellen – BitLocker vorher anhalten).','Upgrade über Einstellungen > Windows Update bzw. Windows-11-Installationsassistent; unklare CPU: PC-Integritätsprüfung von Microsoft.','Danach Kit: Systemdiagnose (Treiber, Aktivierung).') }
+        'Akku stark verschlissen|Akku verschlissen' { return @('Akkubericht (…_Akkubericht.html im Kundenordner) mit dem Kunden ansehen: Kapazitätsverlauf, Laufzeitschätzung.','Ersatzakku über den Gerätehersteller (Modell/Teilenummer laut Akkubericht bzw. Typenschild); Original oder hochwertiger Nachbau.','Wölbt sich Gehäuse/Touchpad (aufgeblähter Akku): sofort tauschen, nicht mehr laden.') }
+        'Secure-Boot-Zertifikate 2023' { return @('Windows Update vollständig ausführen und zweimal neu starten (Microsoft verteilt die neuen Zertifikate schrittweise).','Status (Administrator-PowerShell): Get-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control\SecureBoot\Servicing | Select-Object UEFICA2023Status, UEFICA2023Error – Ziel „Updated“.','Von Hand anstoßen laut Microsoft-Anleitung (Wert dort prüfen): reg add HKLM\SYSTEM\CurrentControlSet\Control\SecureBoot /v AvailableUpdates /t REG_DWORD /d 0x5944 /f; Start-ScheduledTask -TaskPath "\Microsoft\Windows\PI\" -TaskName "Secure-Boot-Update"; zweimal neu starten. Vorher BitLocker-Wiederherstellungsschlüssel bereithalten.','Lehnt die Firmware das Update ab (Ereignisprotokoll System, Quelle TPM-WMI): BIOS des Herstellers aktualisieren. Nach einem BIOS-Reset auf Werkseinstellungen erneut prüfen (Kit: Systemdiagnose).') }
+        'Windows ist nicht aktiviert' { return @('Einstellungen > System > Aktivierung: Fehlercode ablesen; nach Hardwaretausch Problembehandlung „Ich habe kürzlich die Hardware geändert“ (Microsoft-Konto des Kunden).','Herstellerschlüssel im BIOS vorhanden: nur die passende Edition aktiviert sich (Home-Schlüssel aktiviert kein Pro); Details: slmgr /dli.','Sonst Lizenz mit dem Kunden klären (Kaufbeleg, Schlüssel, Aufkleber).') }
+        'Bluescreens durch Treiber' { return @('Absturzdetails im Protokoll (Treiberdatei, Fehlercode); bei Bedarf BlueScreenView öffnen (Tools\BlueScreenView).','Grafiktreiber: DDU im abgesicherten Modus, dann aktuellen Treiber vom Hersteller. Virenschutz: Entfernungstool des Herstellers. Sonstige: Treiber bzw. Programm aktualisieren oder deinstallieren.',"Einige Tage beobachten, danach erneut 'Treiber prüfen' (neue Absturzabbilder?).") }
+        'Grafiktreiber fehlt|Treiber fehlen für' { return @("Kit: 'Treiber installieren (Windows Update)'.",'Sonst Herstellerwerkzeug bzw. Supportseite des Geräts (Modell/Seriennummer); Hardware-ID aus dem Protokoll (VEN/DEV) zur Suche nutzen.','Kontrolle im Geräte-Manager: kein gelbes Ausrufezeichen, Grafik mit richtiger Auflösung.') }
+        'mit Treiberfehler' { return @('Geräte-Manager: Gerät > Eigenschaften > Status (Fehlercode) prüfen.','Gerät deinstallieren (Haken "Treiber entfernen"), neu starten, aktuellen Herstellertreiber installieren.','Code 43/10 bei USB-Geräten: anderen Anschluss bzw. anderes Kabel testen.') }
+        'Treiber-Update\(s\) bei Windows Update' { return @("Kit: 'Treiber installieren (Windows Update)' – Auswahl prüfen (Grafiktreiber besser direkt vom Hersteller).",'Danach neu starten.') }
+        'Treiber nicht signiert|Fehlgeschlagene Treiberinstallationen|wiederholt nicht geladen' { return @('Details im Protokoll (INF-Datei, Fehlercode, Treibername).','Treiber vom Hersteller neu installieren bzw. zugehöriges Programm entfernen (pnputil /enum-drivers zeigt die Treiberpakete).') }
+        'Sehr alte Treiber|Treiber und BIOS aktuell' { return @('Herstellerwerkzeug bzw. Supportseite des Geräts nutzen (Treiber, BIOS/Firmware).','Eigenbau-PC: Supportseite des Mainboards; Grafik über NVIDIA App, AMD Software bzw. Intel Driver & Support Assistant.') }
+        'Einfrieren belegt' { return @('Temperatur unter Last: HWMonitor + HeavyLoad 10–15 min (CPU > 90 °C oder Einfrieren -> Lüfter/Kühlkörper reinigen, Wärmeleitpaste).','Arbeitsspeicher testen: mdsched (Windows-Speicherdiagnose) oder MemTest86 vom Stick, mehrere Durchläufe.','Reste alter Virenscanner mit dem Entfernungstool des Herstellers entfernen (z. B. Avast Clear im abgesicherten Modus); AdwCleaner.',"Kit: 'Windows reparieren'; Grafik-/Chipsatztreiber vom Gerätehersteller.",'Zuverlässigkeitsverlauf (perfmon /rel) mit dem Kunden durchgehen: Was lief beim Einfrieren?') }
+        'Abstürze beim Energiesparen' { return @('Chipsatz-, Grafik- und Intel-ME-Treiber sowie BIOS vom Gerätehersteller aktualisieren.','Testweise Schnellstart (Energieoptionen) und Hybrid-Standby deaktivieren; powercfg /sleepstudy bzw. /energy auswerten.') }
+        'Hardwarefehler \(WHEA\)' { return @('Ereignisanzeige > System > WHEA-Logger: Komponente (Prozessor/Speicher/PCI Express) ablesen.','Arbeitsspeicher testen (MemTest86), Riegel einzeln testen bzw. tauschen.','Temperatur prüfen, BIOS aktualisieren, Übertaktung/XMP testweise deaktivieren.') }
+        'Grafiktreiber stürzt ab' { return @('Grafiktreiber mit DDU (abgesicherter Modus) entfernen und aktuellen Treiber vom Geräte- bzw. Grafikkartenhersteller installieren.','Temperatur der Grafik unter Last prüfen (HWMonitor), Lüfter reinigen.') }
+        'Arbeitsspeicher wird knapp' { return @("Kit: 'Leistungsanalyse' (Speicherverbraucher, Autostart).",'Autostart-Programme reduzieren, Browser-Tabs/Erweiterungen prüfen.','Arbeitsspeicher aufrüsten (Typ/Steckplätze mit CPU-Z bzw. Herstellerangaben ermitteln).') }
+        'Zeitüberschreitungen interner' { return @('SMART prüfen (CrystalDiskInfo), SATA-Kabel/Anschluss bzw. M.2-Sitz prüfen.','Speichercontroller-Treiber (Intel RST/AHCI) und SSD-Firmware aktualisieren.') }
+        'Programm hängt häufig|Explorer hängt häufig' { return @('Betroffene Programme aktualisieren bzw. deinstallieren und neu installieren.','Beim Explorer: Shell-Erweiterungen mit ShellExView prüfen, Netzlaufwerke trennen.') }
+        'drohenden Ausfall|SCHLECHT' { return @("Kit: 'Benutzerdaten sichern' auf ein externes Laufwerk.",'Festplatte tauschen (Klonen nur, wenn SMART es zulässt), sonst Neuinstallation und Daten zurückspielen.') }
+        'Festplatte \(HDD\)' { return @("Kit: 'Benutzerdaten sichern'.",'SSD einbauen und System klonen (z. B. per USB-Adapter), danach von der SSD starten.',"Kit: 'Interne Laufwerke optimieren' (TRIM).") }
+        'Windows reparieren|Komponentenspeicher|Integritätsverletzungen' { return @("Kit: 'Windows reparieren' (Wiederherstellungspunkt, DISM RestoreHealth, SFC, CHKDSK /scan).",'Neustart, danach erneut die Systemdiagnose ausführen.','Bleibt der Komponentenspeicher defekt: Inplace-Upgrade mit aktueller Windows-ISO (Daten und Programme bleiben).') }
+        'Update entfernen' { return @("Kit: 'Kumulatives Update entfernen' (Install-Datum prüfen).",'Neustart, Entfernung abschließen lassen.',"Kit: 'Windows Update pausieren'.") }
+        'Abgesicherten Modus beenden' { return @("Kit: 'Abgesicherten Modus beenden' (Startprotokollierung: Ja).",'Normal neu starten; bei Bluescreen Stoppcode und .sys notieren, abgesichert starten und Startprobleme analysieren.') }
+        'Computerschutz' { return @("Kit: 'Windows reparieren' – Rückfrage Computerschutz mit Ja beantworten (aktiviert, 5 %, legt Punkt an).",'Alternativ: Systemsteuerung > System > Computerschutz > Konfigurieren.') }
+        'Wiederherstellungsumgebung' { return @('Eingabeaufforderung (Administrator): reagentc /enable','Kontrolle: reagentc /info – Status „Enabled“.','Schlägt es fehl: Winre.wim fehlt/defekt – aus passender Windows-ISO wiederherstellen.') }
+        'BitLocker' { return @('Wiederherstellungsschlüssel ermitteln: manage-bde -protectors -get C: bzw. Microsoft-Konto des Kunden (aka.ms/myrecoverykey).','Schlüssel dem Kunden aushändigen bzw. sicher ablegen – vor jedem Hardware-/BIOS-Eingriff.') }
+        'Programme starten automatisch' { return @('Task-Manager > Autostart: Updater, Herstellertools, Messenger deaktivieren.','Neustart, erneut Leistungsanalyse ausführen und Startdauer vergleichen.') }
+        'Temp bereinigen|fast voll' { return @("Kit: 'Bereinigung (Temp & Caches)'.",'Große Kundendaten (Downloads, Videos) mit dem Kunden auslagern.') }
+        'Vmin Shift' { return @('Mainboard/Gerät ermitteln (Berichtskopf), aktuelles BIOS beim Hersteller laden – in den Versionshinweisen nach Intel-Mikrocode 0x12F (bzw. 0x3A) suchen.','BIOS aktualisieren (Netzteil/Akku angeschlossen, nicht unterbrechen), danach im BIOS „Intel Default Settings“ bzw. das Standardprofil wählen, nicht übertakten.','Kontrolle: Systemdiagnose erneut ausführen (Zeile „Prozessor: … Mikrocode …“).','Bleiben Abstürze/WHEA-Fehler danach bestehen: CPU kann bereits geschädigt sein -> Garantie über Händler/Intel (um 2 Jahre verlängert).') }
+        'WlanExt\.exe' { return @('Beobachten: Get-Process WlanExt | Select-Object Name, @{n="Privat_MB";e={[math]::Round($_.PrivateMemorySize64/1MB)}} – Wert notieren, nach 2–3 Stunden erneut messen.','Wächst er weiter: WLAN-Treiber des Geräteherstellers (Supportseite/Herstellerwerkzeug) installieren, neu starten, erneut messen.','Nur bei reproduzierbarem Anstieg: älteren Intel-Treiber (24.0.2) testen. Kurzfristig hilft ein Neustart.') }
+        'bekanntes Startproblem' { return @('Einstellungen > Apps: zugehöriges Programm (Roxio/Sonic/Corel-Brennsoftware, alte Photoshop Elements) deinstallieren oder aktualisieren; danach neu starten.','Kontrolle (PowerShell): (Get-Item "$env:windir\System32\drivers\PxHlpa64.sys").VersionInfo.FileVersion – Datei weg oder mindestens 3.1.17.','Startet Windows normal nicht: im WinRE/WinLiveStick ren <LW>:\Windows\System32\drivers\PxHlpa64.sys PxHlpa64.sys.old, dann neu starten (BitLocker: Wiederherstellungsschlüssel bereithalten).') }
+        'Zusatzsoftware mit dem Kunden' { return @('Mit dem Kunden klären, was davon gewollt ist. Abo-Programme: Abbuchungen (Konto/Kreditkarte) prüfen – Deinstallieren kündigt das Abo NICHT, Kündigung im Kundenkonto des Anbieters.','Nicht Gewolltes entfernen: Virenschutz mit dem Herstellertool (MCPR für McAfee, Norton Remove and Reinstall, Avast Clear/AVG Clear, ESET Uninstaller, kavremover, G DATA AV-Cleaner, Bitdefender Uninstall Tool), sonst Einstellungen > Apps; danach Neustart.','AdwCleaner ausführen (Reste von Werbeprogrammen, Browser-Einstellungen, geplante Aufgaben); Browser-Erweiterungen und Startseite/Suchmaschine prüfen.','Windows-Sicherheit öffnen: Viren- & Bedrohungsschutz, Echtzeit- und Manipulationsschutz aktiv.','Bloatware/Testversionen: Einstellungen > Apps > Installierte Apps entfernen. Store-Apps für alle Konten (Administrator-PowerShell): Get-AppxPackage -AllUsers *candycrush* | Remove-AppxPackage -AllUsers; damit sie bei neuen Konten nicht wiederkommen: Get-AppxProvisionedPackage -Online | Where-Object DisplayName -like *CandyCrush* | Remove-AppxProvisionedPackage -Online. Treiber-/Support-Werkzeuge des Herstellers (Vantage, HP Support Assistant, MyASUS, SupportAssist, MSI Center) behalten.') }
+        'Virenscanner' { return @('Einen der Virenscanner vollständig deinstallieren (Hersteller-Entfernungstool).','Windows Defender bzw. den verbleibenden Scanner prüfen.') }
+        'Firmware drosselt' { return @('Temperaturen mit HWMonitor unter Last (HeavyLoad) prüfen.','Lüfter/Kühlkörper reinigen, Wärmeleitpaste erneuern; Netzteil bzw. Akku/Ladegerät prüfen.') }
+        'Datenträger-/Dateisystemfehler|CHKDSK meldet' { return @("Kit: 'Benutzerdaten sichern'.",'CHKDSK C: /F beim nächsten Neustart (Eingabeaufforderung als Administrator), SMART prüfen.') }
+    }
+    return @()
+}
+
+function Complete-Recommendations {
+    # Gibt Empfehlungen sortiert aus (Priorität 1–2 = Warnung) und speichert sie für Bericht und Anzeige (<Protokoll>.empfehlungen.json).
+    param($List,[string]$NoneText)
+    Write-TaskLog '==================== EMPFEHLUNGEN ===================='
+    $sorted = @($List | Sort-Object Priority); $number = 0
+    foreach ($item in $sorted) {
+        $number++
+        if ($item.Priority -le 2) { Add-TaskIssue ("EMPFEHLUNG {0}: {1}" -f $number, $item.Text) } else { Write-TaskLog ("EMPFEHLUNG {0}: {1}" -f $number, $item.Text) }
+    }
+    if (-not $number -and $NoneText) { Write-TaskLog ("EMPFEHLUNG: {0}" -f $NoneText) }
+    try {
+        $records = @($sorted | ForEach-Object { [pscustomobject]@{ Priority = $_.Priority; Text = $_.Text; Plain = (ConvertTo-KitCustomerFinding $_.Text); Repair = (ConvertTo-KitCustomerRepair $_.Text); Steps = @(Get-KitSteps $_.Text) } })
+        $data = [pscustomobject]@{ Task = $TaskId; Recs = $records; None = $NoneText }
+        if ($script:LogPath) { [IO.File]::WriteAllText([IO.Path]::ChangeExtension($script:LogPath, '.empfehlungen.json'), ($data | ConvertTo-Json -Depth 5), [Text.UTF8Encoding]::new($false)) }
+    } catch { Write-TaskLog ("Empfehlungen konnten nicht gespeichert werden: {0}" -f $_.Exception.Message) }
+}
+
+function Invoke-SystemDiagnosis {
+    Write-TaskLog 'Systemdiagnose gestartet (Prüfmodus; keine Reparaturen).'
+    try {
+        $os = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
+        $cpu = Get-CimInstance Win32_Processor -ErrorAction Stop | Select-Object -First 1
+        Write-TaskLog ("Windows: {0}; Version {1}; Build {2}" -f $os.Caption, $os.Version, $os.BuildNumber)
+        Write-TaskLog ("RAM sichtbar: {0:N1} GB; CPU: {1}" -f ($os.TotalVisibleMemorySize / 1MB), $cpu.Name)
+        Write-TaskLog ("Letzter Start: {0}" -f $os.LastBootUpTime)
+    } catch { Write-TaskLog ("Systemdaten nicht lesbar: {0}" -f $_.Exception.Message) }
+
+    try {
+        Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' -ErrorAction Stop | Where-Object { Test-InternalDriveLetter $_.DeviceID } |
+            ForEach-Object { Write-TaskLog ("Laufwerk {0} ({1}): {2:N1} GB frei von {3:N1} GB" -f $_.DeviceID, $_.VolumeName, ($_.FreeSpace / 1GB), ($_.Size / 1GB)) }
+    } catch { Write-TaskLog ("Laufwerksdaten nicht lesbar: {0}" -f $_.Exception.Message) }
+
+    try {
+        Get-PhysicalDisk -ErrorAction Stop | Where-Object { [string]$_.BusType -notin $script:ExternalBusTypes } | ForEach-Object {
+            Write-TaskLog ("Datenträger {0}: Bus {1}; Zustand {2}; Status {3}" -f $_.FriendlyName, $_.BusType, $_.HealthStatus, ($_.OperationalStatus -join ', '))
+        }
+    } catch { Write-TaskLog ("Physischer Datenträgerstatus nicht verfügbar: {0}" -f $_.Exception.Message) }
+    Invoke-SmartCheck
+
+    try {
+        Get-HotFix -ErrorAction Stop | Sort-Object InstalledOn -Descending | Select-Object -First 10 |
+            ForEach-Object { Write-TaskLog ("Update: {0}; installiert {1}" -f $_.HotFixID, $_.InstalledOn) }
+    } catch { Write-TaskLog ("Update-Liste nicht lesbar: {0}" -f $_.Exception.Message) }
+
+    $since = (Get-Date).AddDays(-7)
+    $maxEvents = 200
+    foreach ($logName in @('System','Application','Microsoft-Windows-WindowsUpdateClient/Operational')) {
+        try {
+            $events = @(Get-WinEvent -FilterHashtable @{LogName=$logName; Level=1,2,3; StartTime=$since} -MaxEvents $maxEvents -ErrorAction Stop)
+            $countText = if ($events.Count -ge $maxEvents) { "mindestens $maxEvents" } else { [string]$events.Count }
+            Write-TaskLog ("Ereignisse {0} (7 Tage): {1} Warnungen/Fehler" -f $logName, $countText)
+            foreach ($event in $events | Select-Object -First 10) {
+                $message = ([string]$event.Message -replace '\s+', ' ').Trim()
+                if ($message.Length -gt 350) { $message = $message.Substring(0,350) + '…' }
+                Write-TaskLog ("{0} {1} {2} ID {3}: {4}" -f $event.TimeCreated, $event.LevelDisplayName, $event.ProviderName, $event.Id, $message)
+            }
+        } catch { Write-TaskLog ("Ereignisprotokoll {0} nicht lesbar/keine Treffer: {1}" -f $logName, $_.Exception.Message) }
+    }
+
+    $dism = Invoke-NativeCommand (Get-WindowsToolPath 'Dism.exe') @('/Online','/Cleanup-Image','/ScanHealth') 'DISM ScanHealth' -SuccessCodes 0,3010 -OnLine $script:DismFindingCheck
+    $sfc = Invoke-NativeCommand (Get-WindowsToolPath 'sfc.exe') @('/verifyonly') 'SFC VerifyOnly' -OutputEncoding Unicode
+    $systemDrive = $env:SystemDrive
+    try {
+        $volume = Get-Volume -DriveLetter $systemDrive.TrimEnd(':') -ErrorAction Stop
+        if ($volume.FileSystem -eq 'NTFS') {
+            Invoke-ChkdskOnlineScan $systemDrive
+        } else { Write-TaskLog ("CHKDSK /scan übersprungen: {0} ist nicht NTFS." -f $systemDrive) }
+    } catch { Write-TaskLog ("CHKDSK-Volumeprüfung übersprungen: {0}" -f $_.Exception.Message) }
+
+    # ---- BitLocker (alle Laufwerke)
+    $bitLockerOn = @(); $bitLockerKnown = $false
+    try {
+        foreach ($volume in @(Get-BitLockerVolume -ErrorAction Stop | Where-Object { Test-InternalDriveLetter ([string]$_.MountPoint) } | Sort-Object MountPoint)) {
+            $bitLockerKnown = $true
+            $protectors = (@($volume.KeyProtector | ForEach-Object { [string]$_.KeyProtectorType } | Select-Object -Unique) -join ', ')
+            Write-TaskLog ("BitLocker {0}: Status {1}; Schutz {2}; verschlüsselt {3} %{4}" -f $volume.MountPoint, $volume.VolumeStatus, $volume.ProtectionStatus, $volume.EncryptionPercentage, $(if ($protectors) { "; Schlüsselschutz: $protectors" } else { '' }))
+            if ([string]$volume.ProtectionStatus -eq 'On' -or [string]$volume.VolumeStatus -in 'FullyEncrypted','EncryptionInProgress') { $bitLockerOn += [string]$volume.MountPoint }
+        }
+    } catch {
+        # Fallback (z. B. Windows Home ohne BitLocker-Modul): manage-bde
+        try {
+            $lines = @(Get-NativeOutput (Get-WindowsToolPath 'manage-bde.exe') @('-status'))
+            $current = ''
+            foreach ($line in $lines) {
+                if ($line -match '^\s*(Volume|Volumen)\s+([A-Z]:)') { $current = if (Test-InternalDriveLetter $Matches[2]) { $Matches[2] } else { '' }; $bitLockerKnown = $true }
+                elseif ($current -and $line -match '^\s*(Protection Status|Schutzstatus)\s*:\s*(.+)$') { Write-TaskLog ("BitLocker {0}: Schutzstatus {1}" -f $current, $Matches[2].Trim()); if ($Matches[2] -match '(?i)\bOn\b|Ein|aktiviert') { $bitLockerOn += $current } }
+            }
+            if (-not $lines.Count) { Write-TaskLog 'BitLocker-Status nicht ermittelbar.' }
+        } catch { Write-TaskLog ("BitLocker-Status nicht ermittelbar: {0}" -f $_.Exception.Message) }
+    }
+    if (-not $bitLockerKnown) { Write-TaskLog 'BitLocker-Status nicht ermittelbar (Adminrechte erforderlich).' }
+    elseif (-not $bitLockerOn.Count) { Write-TaskLog 'BitLocker: auf keinem Laufwerk aktiv.' }
+
+    # ---- Wiederherstellung: Computerschutz (Wiederherstellungspunkte) und Windows-Wiederherstellungsumgebung (WinRE)
+    $protection = $null; $points = @(); $winReEnabled = $null
+    try {
+        $protection = Get-SystemProtectionState
+        $points = @(Get-ComputerRestorePoint -ErrorAction SilentlyContinue)
+        $newest = if ($points.Count) { ([Management.ManagementDateTimeConverter]::ToDateTime(($points | Sort-Object SequenceNumber | Select-Object -Last 1).CreationTime)).ToString('dd.MM.yyyy HH:mm') } else { '' }
+        Write-TaskLog ("Computerschutz {0}: {1}; Wiederherstellungspunkte: {2}{3}" -f $protection.Drive, $(if ($protection.Enabled) { 'aktiv' } elseif ($protection.BlockedByPolicy) { 'per Richtlinie gesperrt' } else { 'aus' }), $points.Count, $(if ($newest) { ", neuester $newest" } else { '' }))
+    } catch { Write-TaskLog ("Computerschutz nicht ermittelbar: {0}" -f $_.Exception.Message) }
+    try {
+        $reLines = @(Get-NativeOutput (Get-WindowsToolPath 'reagentc.exe') @('/info'))
+        $statusLine = $reLines | Where-Object { $_ -match '(?i)Windows RE.{0,12}(status|Status)\s*:' } | Select-Object -First 1
+        $locationLine = $reLines | Where-Object { $_ -match '(?i)Windows RE.{0,12}(location|Speicherort|Ort)\s*:' } | Select-Object -First 1
+        if ($statusLine) {
+            $winReEnabled = ($statusLine -match '(?i)\b(Enabled|Aktiviert)\b')
+            Write-TaskLog ("Windows-Wiederherstellungsumgebung (WinRE): {0}{1}" -f $(if ($winReEnabled) { 'aktiviert' } else { 'DEAKTIVIERT' }), $(if ($locationLine) { '; ' + (($locationLine -replace '^[^:]*:\s*', '').Trim()) } else { '' }))
+        } else { Write-TaskLog 'Windows-Wiederherstellungsumgebung (WinRE): Status nicht lesbar.' }
+    } catch { Write-TaskLog ("WinRE-Status nicht ermittelbar: {0}" -f $_.Exception.Message) }
+
+    $subscriptionSoftware = @(Invoke-SubscriptionSoftwareCheck)
+
+    # ---- Auswertung -> Empfehlungen (nächste sinnvolle Schritte)
+    $recommendations = New-Object 'System.Collections.Generic.List[object]'
+    $recommend = { param([int]$Priority,[string]$Text) [void]$recommendations.Add([pscustomobject]@{ Priority = $Priority; Text = $Text }) }
+    $logText = ''; try { $logText = [IO.File]::ReadAllText($script:LogPath, [Text.Encoding]::UTF8) } catch {}
+    $issues = @($script:TaskIssues)
+    if (@($issues | Where-Object { $_ -match '^SMART:.*SCHLECHT' }).Count) { & $recommend 1 'SMART: Ein Datenträger meldet einen drohenden Ausfall – sofort Daten sichern und den Datenträger tauschen.' }
+    elseif (@($issues | Where-Object { $_ -match '^SMART:.*VORSICHT' }).Count) { & $recommend 2 'SMART: Ein Datenträger meldet Auffälligkeiten – Daten sichern, Zustand beobachten bzw. zeitnah tauschen.' }
+    if ($logText -match '(?i)component store cannot be repaired|Komponentenspeicher kann nicht repariert werden') { & $recommend 2 "Komponentenspeicher nicht reparierbar: 'Windows reparieren' versuchen; hilft es nicht, Inplace-Upgrade mit aktueller Windows-ISO." }
+    elseif ($logText -match '(?i)component store is repairable|Komponentenspeicher kann repariert werden') { & $recommend 2 "Komponentenspeicher beschädigt, aber reparierbar: 'Windows reparieren' ausführen." }
+    # "keine Integritätsverletzungen gefunden" / "did not find any integrity violations" ist KEIN Befund (Fehlalarm bis Kit 1.8).
+    if ($logText -match '(?i)(?<!did not find any )(?<!not )found integrity violations|(?<!keine )Integritätsverletzungen gefunden') { & $recommend 2 "SFC hat Integritätsverletzungen gefunden (Systemdateien beschädigt): 'Windows reparieren' ausführen." }
+    # Nur den CHKDSK-Abschnitt auswerten (im Protokoll stehen davor auch Ereignistexte, die ähnliche Worte enthalten können).
+    $chkIndex = $logText.LastIndexOf('Starte: CHKDSK Online-Scan'); $chkText = if ($chkIndex -ge 0) { $logText.Substring($chkIndex) } else { '' }
+    if ($chkText -match '(?i)found problems|Probleme gefunden|Fehler gefunden|errors found|must be fixed offline|offline repariert werden') { & $recommend 2 'CHKDSK meldet Probleme im Dateisystem von C: – Daten sichern, dann CHKDSK C: /F beim nächsten Neustart.' }
+    try { $c = Get-CimInstance Win32_LogicalDisk -Filter ("DeviceID='{0}'" -f $env:SystemDrive) -ErrorAction Stop; if ($c.Size -and ($c.FreeSpace -lt 15GB -or $c.FreeSpace / $c.Size -lt 0.1)) { & $recommend 2 ("Systemlaufwerk fast voll ({0:N1} GB frei): 'Bereinigung (Temp & Caches)', Daten auslagern." -f ($c.FreeSpace / 1GB)) } } catch {}
+    if ((Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -or (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')) { & $recommend 3 'Ausstehende Updates: Computer neu starten, damit Windows die Installation abschließt.' }
+    if ($protection -and -not $protection.Enabled -and -not $protection.BlockedByPolicy) { & $recommend 3 'Computerschutz ist aus: Computerschutz einschalten, damit vor Änderungen Wiederherstellungspunkte entstehen.' }
+    if ($winReEnabled -eq $false) { & $recommend 3 'Die Windows-Wiederherstellungsumgebung ist deaktiviert – bei Startproblemen gibt es dann keine Startreparatur/Systemwiederherstellung: reagentc /enable ausführen.' }
+    foreach ($item in @(Get-FreezeIndicators)) { & $recommend $item.Priority $item.Text }
+    if ($subscriptionSoftware.Count) { & $recommend 5 (Get-SubscriptionRecommendation $subscriptionSoftware) }
+    Invoke-KnownProblemDriverCheck -Recommend $recommend
+    Invoke-IntelCpuCheck -Recommend $recommend
+    $secureBoot = Invoke-SecureBootCheck -Recommend $recommend
+    Invoke-Windows11ReadinessCheck -Recommend $recommend -SecureBoot $secureBoot
+    Invoke-WindowsLicenseCheck -Recommend $recommend
+    Invoke-BatteryCheck -Recommend $recommend
+    $memTest = Get-MemoryDiagnosticResult
+    if ($memTest) {
+        Write-TaskLog ("Windows-Speicherdiagnose vom {0:dd.MM.yyyy HH:mm}: {1}" -f $memTest.Time, $(if ($memTest.Ok) { 'keine Fehler' } elseif ($memTest.Failed) { 'FEHLER gefunden – ' + $memTest.Message } else { $memTest.Message }))
+        if ($memTest.Failed) { & $recommend 1 ("Arbeitsspeicher defekt: Die Windows-Speicherdiagnose vom {0:dd.MM.yyyy} hat Hardwarefehler gefunden – Riegel einzeln testen (MemTest86) und den defekten tauschen." -f $memTest.Time) }
+    } else { Write-TaskLog 'Windows-Speicherdiagnose: kein Ergebnis in den letzten 60 Tagen (Test über Menü „Hardwaretest (CPU/RAM)“).' }
+    if ($bitLockerOn.Count) { & $recommend 4 ("BitLocker ist aktiv ({0}): Wiederherstellungsschlüssel sichern bzw. dem Kunden aushändigen – ohne ihn sind die Daten bei Reparatur oder Hardwaretausch nicht zugänglich." -f ($bitLockerOn -join ', ')) }
+    if (-not $recommendations.Count) { & $recommend 6 "Keine Fehler gefunden. Bei Langsamkeit: 'Leistungsanalyse'; bei Startproblemen: 'Startprobleme analysieren'." }
+    Write-TaskLog ("Diagnose beendet. DISM-Code {0}; SFC-Code {1}." -f $dism, $sfc)
+    Complete-Recommendations -List $recommendations -NoneText 'Keine Auffälligkeiten.'
+}
+
+function Get-FreezeIndicators {
+    # Prüfung "Gerät friert ein / hängt sich auf" (30 Tage, nur lesend). Schreibt Befunde ins Protokoll, liefert Empfehlungen (Priority, Text).
+    # Harte Abschaltung = Kernel-Power 41 ohne Bluescreen (BugcheckCode 0); PowerButtonTimestamp <> 0 = Netzschalter gedrückt gehalten.
+    $result = New-Object 'System.Collections.Generic.List[object]'
+    $add = { param([int]$Priority,[string]$Text) [void]$result.Add([pscustomobject]@{ Priority = $Priority; Text = $Text }) }
+    $since = (Get-Date).AddDays(-30)
+    $read = { param([hashtable]$Filter,[int]$Max) try { @(Get-WinEvent -FilterHashtable $Filter -MaxEvents $Max -ErrorAction Stop) } catch { @() } }
+    Write-TaskLog '---- Prüfung Einfrieren/Aufhängen (letzte 30 Tage) ----'
+
+    # Unerwartete Abschaltungen
+    $hard = 0; $button = 0; $sleep = 0; $bugcheck = 0; $lastHard = $null
+    foreach ($event in (& $read @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Power'; Id = 41; StartTime = $since } 200)) {
+        $data = @{}; try { foreach ($node in ([xml]$event.ToXml()).Event.EventData.Data) { $data[[string]$node.Name] = [string]$node.'#text' } } catch {}
+        if ($data['BugcheckCode'] -and $data['BugcheckCode'] -ne '0') { $bugcheck++; continue }
+        $hard++; if (-not $lastHard -or $event.TimeCreated -gt $lastHard) { $lastHard = $event.TimeCreated }
+        if ($data['PowerButtonTimestamp'] -and $data['PowerButtonTimestamp'] -ne '0') { $button++ }
+        # Absturz beim Energiesparen/Aufwachen: eigener Befund, nicht als "Einfrieren" zählen.
+        if ($data['SleepInProgress'] -and $data['SleepInProgress'] -ne '0' -and $data['SleepInProgress'] -ne 'false') { $sleep++; $hard-- }
+    }
+    Write-TaskLog ("Unerwartete Abschaltungen ohne Bluescreen (im Betrieb): {0}{1} (davon Netzschalter gedrückt gehalten: {2}); zusätzlich beim Energiesparen/Aufwachen: {3}; mit Bluescreen: {4}" -f $hard, $(if ($lastHard) { ', zuletzt ' + $lastHard.ToString('dd.MM.yyyy HH:mm') } else { '' }), $button, $sleep, $bugcheck)
+    if ($hard -ge 2) { & $add 2 ("Einfrieren belegt: {0} harte Abschaltungen ohne Bluescreen in 30 Tagen ({1}x Netzschalter gedrückt gehalten): Temperatur unter Last prüfen, Lüfter reinigen, Arbeitsspeicher testen, Treiber und Reste alter Virenscanner prüfen." -f $hard, $button) }
+    if ($sleep -ge 2) { & $add 3 ("{0} Abstürze beim Energiesparen/Aufwachen: Chipsatz-/Grafiktreiber und BIOS aktualisieren, testweise Energiesparen/Schnellstart deaktivieren." -f $sleep) }
+
+    # Hardwarefehler (WHEA): 18 = schwerwiegend, 17/19/47 = korrigiert (PCIe/CPU-Cache/Speicher)
+    $whea = @(& $read @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WHEA-Logger'; StartTime = $since } 500)
+    if ($whea.Count) {
+        foreach ($group in ($whea | Group-Object Id)) { Write-TaskLog ("Hardwarefehler WHEA {0}: {1}x, zuletzt {2:dd.MM.yyyy HH:mm}" -f $group.Name, $group.Count, ($group.Group | Sort-Object TimeCreated -Descending | Select-Object -First 1).TimeCreated) }
+        $fatal = @($whea | Where-Object { $_.Id -in 1,18,20,46 }).Count
+        if ($fatal) { & $add 1 ("Hardwarefehler (WHEA) schwerwiegend: {0}x – Prozessor/Arbeitsspeicher/Mainboard: Speichertest, Temperatur prüfen, BIOS aktualisieren, Übertaktung entfernen." -f $fatal) }
+        elseif ($whea.Count -ge 5) { & $add 3 ("Hardwarefehler (WHEA) korrigiert: {0}x – Hardware wird instabil: Speichertest, Temperatur, BIOS-Update, PCIe-Geräte prüfen." -f $whea.Count) }
+    } else { Write-TaskLog 'Hardwarefehler (WHEA): keine.' }
+
+    # Grafiktreiber: Display 4101 (Treiber reagierte nicht und wurde neu gestartet), LiveKernelEvent 141/117 (WER)
+    $tdr = @(& $read @{ LogName = 'System'; ProviderName = 'Display'; Id = 4101; StartTime = $since } 200).Count
+    $live = @(& $read @{ LogName = 'Application'; ProviderName = 'Windows Error Reporting'; Id = 1001; StartTime = $since } 500 | Where-Object { [string]$_.Message -match '(?i)LiveKernelEvent' })
+    $liveAll = @($live | ForEach-Object { if ([string]$_.Message -match '(?i)P1:\s*([0-9a-f]+)') { $Matches[1].ToUpperInvariant() } })
+    $liveGroups = @($liveAll | Group-Object | Sort-Object Count -Descending)
+    Write-TaskLog ("Grafiktreiber-Abstürze (Display 4101): {0}; LiveKernelEvent: {1}{2}" -f $tdr, $live.Count, $(if ($liveGroups.Count) { ' (Code ' + (($liveGroups | ForEach-Object { '{0} {1}x' -f $_.Name, $_.Count }) -join ', ') + ')' } else { '' }))
+    # Nur 141/117 (Grafik hing und wurde zurückgesetzt) und 1A8 zählen als Absturz. 193/1B0 sind Diagnose-Abbilder des
+    # Grafiksystems ohne sichtbaren Fehler (486 in 30 Tagen, 0x Display 4101, keine Probleme).
+    $gpuLive = @($liveAll | Where-Object { $_ -in '141','117','1A8' }).Count
+    if ($tdr -ge 2 -or $gpuLive -ge 3) { & $add 3 ("Grafiktreiber stürzt ab ({0}x Display 4101, {1}x LiveKernelEvent 141/117/1A8): Grafiktreiber vom Gerätehersteller sauber neu installieren (DDU), Temperatur der Grafik prüfen." -f $tdr, $gpuLive) }
+    elseif ($gpuLive -or $tdr) { Write-TaskLog ("Grafik: vereinzelte Rücksetzungen ({0}x Display 4101, {1}x LiveKernelEvent 141/117/1A8) – nur beobachten." -f $tdr, $gpuLive) }
+
+    # Arbeitsspeicher knapp (Resource-Exhaustion-Detector 2004)
+    $lowMemory = @(& $read @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Resource-Exhaustion-Detector'; Id = 2004; StartTime = $since } 200)
+    Write-TaskLog ("Warnungen 'Arbeitsspeicher knapp' (2004): {0}" -f $lowMemory.Count)
+    if ($lowMemory.Count) {
+        $culprits = @($lowMemory | ForEach-Object { [regex]::Matches([string]$_.Message, '([\w.\-]+\.exe)\s*\(\d+\)') | Select-Object -First 1 | ForEach-Object { $_.Groups[1].Value } } | Group-Object | Sort-Object Count -Descending | Select-Object -First 3 | ForEach-Object { $_.Name })
+        & $add 2 ("Arbeitsspeicher wird knapp ({0}x Warnung 2004{1}): Arbeitsspeicher aufrüsten, Autostart reduzieren, speicherhungrige Programme schließen." -f $lowMemory.Count, $(if ($culprits.Count) { '; größte Verbraucher: ' + ($culprits -join ', ') } else { '' }))
+    }
+
+    # Firmware-Drosselung (Hitze/Stromversorgung)
+    $throttle = @(& $read @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Processor-Power'; Id = 37; StartTime = $since } 200).Count
+    Write-TaskLog ("CPU-Drosselung durch die Firmware (Kernel-Processor-Power 37): {0}" -f $throttle)
+    if ($throttle) { & $add 2 ("Die Firmware drosselt die CPU ({0}x in 30 Tagen, Hitze/Stromversorgung): Lüfter/Kühlkörper reinigen, Wärmeleitpaste erneuern, Netzteil bzw. Akku prüfen; Temperaturen mit HWMonitor kontrollieren." -f $throttle) }
+
+    # Zeitüberschreitungen interner Datenträger (153/129): System hängt, während die Platte nicht antwortet
+    $timeouts = @(& $read @{ LogName = 'System'; Id = 129,153; StartTime = $since } 500 | Where-Object { $_.ProviderName -match '(?i)disk|stor|nvme|iaStor' -and (Get-EventDiskTarget $_).Kind -in 'System','Intern' })
+    Write-TaskLog ("Zeitüberschreitungen/Resets interner Datenträger (129/153): {0}" -f $timeouts.Count)
+    if ($timeouts.Count -ge 5) { & $add 2 ("{0} Zeitüberschreitungen interner Datenträger (129/153): Das System hängt, solange die Platte nicht antwortet – SMART prüfen, SATA-Kabel/Anschluss, Speichercontroller-Treiber und SSD-Firmware aktualisieren." -f $timeouts.Count) }
+
+    # Programme, die nicht mehr reagieren (Application Hang 1002)
+    $hangs = @(& $read @{ LogName = 'Application'; ProviderName = 'Application Hang'; Id = 1002; StartTime = $since } 500)
+    $hangApps = @($hangs | ForEach-Object { if ($_.Properties.Count) { [string]$_.Properties[0].Value } } | Where-Object { $_ } | Group-Object | Sort-Object Count -Descending)
+    Write-TaskLog ("Programme ohne Reaktion (Application Hang): {0}{1}" -f $hangs.Count, $(if ($hangApps.Count) { ' – ' + (($hangApps | Select-Object -First 5 | ForEach-Object { '{0} {1}x' -f $_.Name, $_.Count }) -join ', ') } else { '' }))
+    $frequent = @($hangApps | Where-Object { $_.Count -ge 3 -and $_.Name -notmatch '(?i)^explorer\.exe$' } | Select-Object -First 3)
+    if ($frequent.Count) { & $add 4 ("Programm hängt häufig: {0} – aktualisieren bzw. neu installieren." -f (($frequent | ForEach-Object { '{0} ({1}x)' -f $_.Name, $_.Count }) -join ', ')) }
+    if (@($hangApps | Where-Object { $_.Name -match '(?i)^explorer\.exe$' -and $_.Count -ge 3 }).Count) { & $add 3 'Windows-Explorer hängt häufig: Shell-Erweiterungen (z. B. Cloud-/Packprogramme), Netzlaufwerke und Systemdateien prüfen.' }
+    return $result.ToArray()
+}
+
+function Get-FolderSizeBytes {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path -PathType Container)) { return 0 }
+    $sum = (Get-ChildItem -LiteralPath $Path -Force -Recurse -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
+    if ($sum) { return [int64]$sum } else { return 0 }
+}
+
+function Get-AutostartEntries {
+    # Autostart-Einträge (Run-Schlüssel, Autostart-Ordner) des Systems und des angemeldeten Benutzers; Enabled laut StartupApproved.
+    param([string]$UserSid,[string]$UserProfile)
+    $entries = New-Object 'System.Collections.Generic.List[object]'
+    $approved = @{}
+    $roots = @(@{ Hive = 'HKLM:'; Scope = 'Alle Benutzer' })
+    if ($UserSid -and (Test-Path -LiteralPath "Registry::HKEY_USERS\$UserSid")) { $roots += @{ Hive = "Registry::HKEY_USERS\$UserSid"; Scope = 'Benutzer' } }
+    foreach ($root in $roots) {
+        foreach ($sub in 'Run','Run32','StartupFolder') {
+            $key = "$($root.Hive)\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\$sub"
+            try { $values = Get-ItemProperty -LiteralPath $key -ErrorAction Stop; foreach ($property in $values.PSObject.Properties) { if ($property.Name -notlike 'PS*' -and $property.Value -is [byte[]] -and $property.Value.Length) { $approved["$($root.Scope)|$($property.Name)"] = (($property.Value[0] -band 1) -eq 0) } } } catch {}
+        }
+        foreach ($runKey in "$($root.Hive)\Software\Microsoft\Windows\CurrentVersion\Run","$($root.Hive)\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run") {
+            try {
+                $values = Get-ItemProperty -LiteralPath $runKey -ErrorAction Stop
+                foreach ($property in $values.PSObject.Properties) {
+                    if ($property.Name -like 'PS*') { continue }
+                    $enabled = $true; $id = "$($root.Scope)|$($property.Name)"; if ($approved.ContainsKey($id)) { $enabled = $approved[$id] }
+                    [void]$entries.Add([pscustomobject]@{ Name = $property.Name; Scope = $root.Scope; Command = [string]$property.Value; Enabled = $enabled })
+                }
+            } catch {}
+        }
+    }
+    $folders = @(@{ Path = (Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\Startup'); Scope = 'Alle Benutzer' })
+    if ($UserProfile) { $folders += @{ Path = (Join-Path $UserProfile 'AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup'); Scope = 'Benutzer' } }
+    foreach ($folder in $folders) {
+        foreach ($file in @(Get-ChildItem -LiteralPath $folder.Path -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'desktop.ini' })) {
+            $enabled = $true; $id = "$($folder.Scope)|$($file.Name)"; if ($approved.ContainsKey($id)) { $enabled = $approved[$id] }
+            [void]$entries.Add([pscustomobject]@{ Name = $file.BaseName; Scope = $folder.Scope; Command = $file.FullName; Enabled = $enabled })
+        }
+    }
+    # Rest einer Deinstallation? Programmdatei des Befehls existiert nicht mehr.
+    foreach ($entry in $entries) {
+        $command = [Environment]::ExpandEnvironmentVariables([string]$entry.Command).Trim()
+        $exe = if ($command -match '^"([^"]+)"') { $Matches[1] } elseif ($command -match '^(.+?\.(exe|cmd|bat|lnk|vbs|ps1))(\s|$)') { $Matches[1] } else { ($command -split '\s+')[0] }
+        $missing = $false
+        if ($exe -and $exe -match '^[A-Za-z]:\\' -and -not (Test-Path -LiteralPath $exe)) { $missing = $true }
+        if ([string]::IsNullOrWhiteSpace($command)) { $missing = $true }
+        $entry | Add-Member -NotePropertyName Missing -NotePropertyValue $missing -Force
+    }
+    return $entries.ToArray()
+}
+
+function Get-WlanExtMemoryInfo {
+    # Speicherverbrauch von WlanExt.exe (WLAN-Erweiterung des Herstellers). Anwenderberichte im Intel-Forum (Stand 12/2026,
+    # von Intel nicht bestätigt): ab Treiberpaket 24.10 wächst der Prozess bei AX210/AX211 um ca. 75–90 MB/Std., auch mit 24.80.
+    # Auffällig erst ab 500 MB und mindestens 30 MB/Std. über mindestens 2 Std. Laufzeit. $null, wenn der Prozess nicht läuft.
+    $processes = @(Get-Process -Name WlanExt -ErrorAction SilentlyContinue)
+    if (-not $processes.Count) { return $null }
+    $privateMb = [Math]::Round((($processes | Measure-Object PrivateMemorySize64 -Sum).Sum) / 1MB)
+    $start = $null
+    foreach ($p in $processes) { try { if ($p.StartTime -and (-not $start -or $p.StartTime -lt $start)) { $start = $p.StartTime } } catch {} }
+    if (-not $start) { try { $start = (Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime } catch {} }
+    $hours = if ($start) { [Math]::Max(0.01, ((Get-Date) - $start).TotalHours) } else { 0 }
+    $rate = if ($hours -gt 0) { $privateMb / $hours } else { 0 }
+    $adapter = ''; $driver = ''
+    try {
+        $wifi = Get-CimInstance Win32_PnPSignedDriver -Filter "DeviceClass='NET'" -ErrorAction Stop | Where-Object { [string]$_.DeviceName -match '(?i)Wi-?Fi|Wireless|WLAN' -and [string]$_.DeviceName -notmatch '(?i)Virtual|Direct' } | Select-Object -First 1
+        if ($wifi) { $adapter = [string]$wifi.DeviceName; $driver = [string]$wifi.DriverVersion }
+    } catch {}
+    return [pscustomobject]@{
+        PrivateMb = $privateMb; Hours = $hours; MbPerHour = $rate; Adapter = $adapter; DriverVersion = $driver
+        Suspicious = ($privateMb -ge 500 -and $hours -ge 2 -and $rate -ge 30)
+    }
+}
+
+function Invoke-PerformanceSummary {
+    # Leistungsanalyse (nur lesend): sucht die typischen Ursachen langsamer Geräte und gibt sortierte Empfehlungen aus.
+    Write-TaskLog 'Leistungsanalyse gestartet (nur lesend, es wird nichts geändert).'
+    $recommendations = New-Object 'System.Collections.Generic.List[object]'
+    $recommend = { param([int]$Priority,[string]$Text) [void]$recommendations.Add([pscustomobject]@{ Priority = $Priority; Text = $Text }) }
+    $finding = { param([string]$Text) Write-TaskLog "BEFUND: $Text" }
+    $os = $null; $isWin11 = $script:OsBuild -ge 22000
+
+    # ---- System, Laufzeit seit dem letzten echten Neustart
+    try {
+        $os = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
+        $uptime = (Get-Date) - $os.LastBootUpTime
+        & $finding ("{0}, Build {1}; läuft seit {2:N1} Tagen ohne Neustart (letzter Start {3:dd.MM.yyyy HH:mm})" -f $os.Caption, $os.BuildNumber, $uptime.TotalDays, $os.LastBootUpTime)
+        $fastStartup = $false; try { $fastStartup = ([int](Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power' -ErrorAction Stop).HiberbootEnabled -eq 1) } catch {}
+        if ($uptime.TotalDays -ge 7) { & $recommend 3 ("Seit {0:N0} Tagen kein echter Neustart{1}: einmal 'Neu starten' wählen (Herunterfahren genügt bei aktivem Schnellstart nicht)." -f $uptime.TotalDays, $(if ($fastStartup) { ' (Schnellstart aktiv)' } else { '' })) }
+    } catch { Write-TaskLog ("Systemdaten nicht lesbar: {0}" -f $_.Exception.Message) }
+    if ((Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -or (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')) {
+        & $finding 'Ein Neustart für Updates steht aus.'; & $recommend 2 'Ausstehende Updates: neu starten – halb installierte Updates bremsen das System (TrustedInstaller/TiWorker).'
+    }
+
+    # ---- CPU: Auslastung über 5 Sekunden und die größten Verbraucher (nach Programm zusammengefasst)
+    try {
+        $cpu = Get-CimInstance Win32_Processor -ErrorAction Stop | Select-Object -First 1
+        $before = @{}; foreach ($process in @(Get-Process -ErrorAction SilentlyContinue)) { try { $before[$process.Id] = $process.TotalProcessorTime.TotalMilliseconds } catch {} }
+        $samples = @(); for ($i = 0; $i -lt 5; $i++) { try { $samples += [int](Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'" -ErrorAction Stop).PercentProcessorTime } catch {}; Start-Sleep -Seconds 1 }
+        $load = if ($samples.Count) { [Math]::Round(($samples | Measure-Object -Average).Average) } else { $null }
+        Write-TaskLog ("CPU {0} ({1} Kerne/{2} Threads): Auslastung {3}% (Mittel über 5 s)" -f $cpu.Name.Trim(), $cpu.NumberOfCores, $cpu.NumberOfLogicalProcessors, $load)
+        $usage = @{}
+        foreach ($process in @(Get-Process -ErrorAction SilentlyContinue)) { try { if ($before.ContainsKey($process.Id)) { $delta = $process.TotalProcessorTime.TotalMilliseconds - $before[$process.Id]; if ($delta -gt 0) { $usage[$process.ProcessName] = [double]$usage[$process.ProcessName] + $delta } } } catch {} }
+        $elapsed = 5000.0 * [Math]::Max(1, $cpu.NumberOfLogicalProcessors)
+        foreach ($entry in ($usage.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 5)) { if ($entry.Value / $elapsed -ge 0.02) { Write-TaskLog ("CPU-Verbraucher {0}: {1:N0}%" -f $entry.Key, ($entry.Value / $elapsed * 100)) } }
+        if ($null -ne $load -and $load -ge 80) {
+            $top = ($usage.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 1)
+            & $recommend 2 ("CPU dauerhaft ausgelastet ({0}%){1}: Verursacher prüfen (Virenscan, Updates, Malware – AdwCleaner/Emsisoft)." -f $load, $(if ($top) { ", vor allem $($top.Key)" } else { '' }))
+        }
+    } catch { Write-TaskLog ("CPU-Messung nicht möglich: {0}" -f $_.Exception.Message) }
+
+    # ---- Arbeitsspeicher
+    try {
+        $totalGb = [Math]::Round($os.TotalVisibleMemorySize / 1MB, 1); $freeGb = [Math]::Round($os.FreePhysicalMemory / 1MB, 1)
+        $usedPercent = [Math]::Round((1 - $os.FreePhysicalMemory / $os.TotalVisibleMemorySize) * 100)
+        Write-TaskLog ("Arbeitsspeicher frei: {0:N1} GB von {1:N1} GB (belegt {2}%)" -f $freeGb, $totalGb, $usedPercent)
+        $commitPercent = [Math]::Round((1 - $os.FreeVirtualMemory / $os.TotalVirtualMemorySize) * 100)
+        foreach ($pageFile in @(Get-CimInstance Win32_PageFileUsage -ErrorAction SilentlyContinue)) { & $finding ("Auslagerungsdatei {0}: {1} MB von {2} MB genutzt (Höchstwert {3} MB)" -f $pageFile.Name, $pageFile.CurrentUsage, $pageFile.AllocatedBaseSize, $pageFile.PeakUsage) }
+        $minimum = if ($isWin11) { 8 } else { 4 }
+        if ($totalGb -lt ($minimum - 0.5)) { & $recommend 1 ("Nur {0} GB Arbeitsspeicher – für {1} zu wenig (empfohlen mindestens {2} GB, besser 16 GB): RAM aufrüsten." -f $totalGb, $(if ($isWin11) { 'Windows 11' } else { 'Windows 10' }), $minimum) }
+        elseif ($usedPercent -ge 85 -or $commitPercent -ge 90) { & $recommend 2 ("Arbeitsspeicher zu {0}% belegt (zugesicherter Speicher {1}%): Autostart/Hintergrundprogramme reduzieren oder RAM aufrüsten." -f $usedPercent, $commitPercent) }
+        $groups = @(Get-Process -ErrorAction SilentlyContinue | Group-Object ProcessName | ForEach-Object { [pscustomobject]@{ Name = $_.Name; Count = $_.Count; Bytes = ($_.Group | Measure-Object WorkingSet64 -Sum).Sum } } | Sort-Object Bytes -Descending | Select-Object -First 10)
+        foreach ($group in $groups) { Write-TaskLog ("Prozess {0}: {1:N0} MB RAM{2}" -f $group.Name, ($group.Bytes / 1MB), $(if ($group.Count -gt 1) { " ($($group.Count) Instanzen)" } else { '' })) }
+    } catch { Write-TaskLog ("Arbeitsspeicher nicht auswertbar: {0}" -f $_.Exception.Message) }
+    try {
+        $wlanLeak = Get-WlanExtMemoryInfo
+        if ($wlanLeak) {
+            Write-TaskLog ("WLAN-Hilfsprozess WlanExt.exe: {0:N0} MB privater Speicher, läuft seit {1:N1} Std. (ca. {2:N0} MB/Std.){3}" -f $wlanLeak.PrivateMb, $wlanLeak.Hours, $wlanLeak.MbPerHour, $(if ($wlanLeak.Adapter) { "; $($wlanLeak.Adapter), Treiber $($wlanLeak.DriverVersion)" } else { '' }))
+            if ($wlanLeak.Suspicious) {
+                & $finding ("WlanExt.exe belegt {0:N0} MB und wächst (ca. {1:N0} MB/Std.)" -f $wlanLeak.PrivateMb, $wlanLeak.MbPerHour)
+                & $recommend 3 ("WLAN-Hilfsprozess WlanExt.exe belegt {0:N0} MB (ca. {1:N0} MB pro Stunde): passt zum gemeldeten, von Intel nicht bestätigten Speicherverlust der Intel-WLAN-Treiber ab Paket 24.10 (AX210/AX211, laut Berichten auch 24.80). Neustart hilft vorübergehend; WLAN-Treiber des Geräteherstellers installieren und nach einigen Stunden erneut messen – kein pauschales Downgrade ohne reproduzierbaren Anstieg." -f $wlanLeak.PrivateMb, $wlanLeak.MbPerHour)
+            }
+        }
+    } catch {}
+
+    # ---- Datenträger: HDD als Systemlaufwerk ist die häufigste Ursache
+    try {
+        $systemDisk = Get-Partition -DriveLetter $env:SystemDrive.TrimEnd(':') -ErrorAction Stop | Select-Object -First 1 | Get-Disk -ErrorAction Stop
+        $physical = Get-PhysicalDisk -ErrorAction Stop | Where-Object { [string]$_.DeviceId -eq [string]$systemDisk.Number } | Select-Object -First 1
+        $media = if ($physical) { [string]$physical.MediaType } else { 'Unspecified' }
+        & $finding ("Systemlaufwerk {0}: {1} ({2}, {3}, Zustand {4})" -f $env:SystemDrive, $systemDisk.FriendlyName, $media, $systemDisk.BusType, $(if ($physical) { $physical.HealthStatus } else { '?' }))
+        if ($media -eq 'HDD') { & $recommend 1 'Windows liegt auf einer Festplatte (HDD): Der Umstieg auf eine SSD bringt mit Abstand den größten Geschwindigkeitsgewinn (Klonen auf SSD).' }
+        elseif ($physical -and [string]$physical.HealthStatus -ne 'Healthy') { & $recommend 1 ("Systemdatenträger meldet Zustand {0}: Daten sichern, SMART prüfen (Systemdiagnose)." -f $physical.HealthStatus) }
+    } catch { Write-TaskLog ("Systemdatenträger nicht ermittelbar: {0}" -f $_.Exception.Message) }
+    try {
+        foreach ($disk in @(Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' -ErrorAction Stop | Where-Object { Test-InternalDriveLetter $_.DeviceID })) {
+            Write-TaskLog ("Laufwerk {0}: {1:N1} GB frei von {2:N1} GB" -f $disk.DeviceID, ($disk.FreeSpace / 1GB), ($disk.Size / 1GB))
+            if ($disk.DeviceID -eq $env:SystemDrive -and $disk.Size) {
+                $freePercent = $disk.FreeSpace / $disk.Size * 100
+                $bigText = ''
+                if ($disk.FreeSpace -lt 50GB -or $freePercent -lt 25) { try { $bigText = Invoke-LargestFoldersReport } catch { Write-TaskLog ("Größte Ordner nicht ermittelbar: {0}" -f $_.Exception.Message) } }
+                if ($disk.FreeSpace -lt 15GB -or $freePercent -lt 10) { & $recommend 2 ("Systemlaufwerk fast voll ({0:N1} GB frei): Temp bereinigen, Downloads/alte Daten auslagern; unter 10–15 GB werden Windows und Updates deutlich langsamer.{1}" -f ($disk.FreeSpace / 1GB), $(if ($bigText) { ' ' + $bigText + '.' } else { '' })) }
+            }
+        }
+        $user = Get-TaskUser
+        $tempBytes = (Get-FolderSizeBytes (Join-Path $user.ProfilePath 'AppData\Local\Temp')) + (Get-FolderSizeBytes (Join-Path $env:WINDIR 'Temp'))
+        & $finding ("Temporäre Dateien (Benutzer-Temp + Windows-Temp): {0:N0} MB" -f ($tempBytes / 1MB))
+        if ($tempBytes -gt 2GB) { & $recommend 4 ("{0:N1} GB temporäre Dateien: 'Bereinigung (Temp & Caches)' ausführen." -f ($tempBytes / 1GB)) }
+    } catch {}
+
+    # ---- Startdauer laut Windows-Messung (Diagnostics-Performance) und namentliche Bremsen
+    try {
+        $bootEvents = @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-Diagnostics-Performance/Operational'; Id = 100 } -MaxEvents 5 -ErrorAction Stop)
+        $bootTimes = @(foreach ($bootEvent in $bootEvents) { $data = @{}; foreach ($node in ([xml]$bootEvent.ToXml()).Event.EventData.Data) { $data[[string]$node.Name] = [string]$node.'#text' }; [pscustomobject]@{ Time = $bootEvent.TimeCreated; Seconds = [Math]::Round([double]$data['BootTime'] / 1000) } })
+        if ($bootTimes.Count) {
+            & $finding ("Startdauer laut Windows (letzte {0} Starts): {1} Sekunden" -f $bootTimes.Count, (($bootTimes | ForEach-Object { $_.Seconds }) -join ', '))
+            $median = ($bootTimes | Sort-Object Seconds | Select-Object -Index ([int][Math]::Floor($bootTimes.Count / 2))).Seconds
+            if ($median -ge 90) { & $recommend 2 ("Windows braucht typischerweise {0} Sekunden zum Start: Autostart ausdünnen und die unten genannten Bremsen prüfen." -f $median) }
+        }
+        $slow = @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-Diagnostics-Performance/Operational'; Id = 101,102,103,106,109; StartTime = (Get-Date).AddDays(-30) } -MaxEvents 300 -ErrorAction SilentlyContinue)
+        $culprits = @(foreach ($slowEvent in $slow) {
+            $data = @{}; foreach ($node in ([xml]$slowEvent.ToXml()).Event.EventData.Data) { $data[[string]$node.Name] = [string]$node.'#text' }
+            $name = @($data['FriendlyName'], $data['Name'], $data['FileName']) | Where-Object { $_ } | Select-Object -First 1
+            $kind = switch ($slowEvent.Id) { 101 { 'Programm' } 102 { 'Treiber' } 103 { 'Dienst' } 106 { 'Hintergrundoptimierung' } 109 { 'Gerät' } }
+            [pscustomobject]@{ Kind = $kind; Name = $name; Ms = [double]$data['DegradationTime'] }
+        })
+        foreach ($group in ($culprits | Where-Object { $_.Name } | Group-Object Kind, Name | Sort-Object { ($_.Group | Measure-Object Ms -Sum).Sum } -Descending | Select-Object -First 8)) {
+            & $finding ("Bremst den Start: {0} '{1}' – {2}x in 30 Tagen, zusammen {3:N0} s Verzögerung" -f $group.Group[0].Kind, $group.Group[0].Name, $group.Count, (($group.Group | Measure-Object Ms -Sum).Sum / 1000))
+            $delaySeconds = ($group.Group | Measure-Object Ms -Sum).Sum / 1000
+            if ($delaySeconds -ge 60 -and $group.Group[0].Name -notmatch '(?i)Defender|MsMpEng|Antimalware|Windows Modules Installer|TiWorker|Hostprozess|svchost|Telemetry') { & $recommend 4 ("{0} '{1}' verzögerte den Start in 30 Tagen um {2:N0} s: aus dem Autostart nehmen, aktualisieren oder deinstallieren, falls nicht benötigt." -f $group.Group[0].Kind, $group.Group[0].Name, $delaySeconds) }
+        }
+    } catch { Write-TaskLog ("Startmessung (Diagnostics-Performance) nicht verfügbar: {0}" -f $_.Exception.Message) }
+
+    # ---- Autostart
+    try {
+        $user = Get-TaskUser
+        $autostart = @(Get-AutostartEntries -UserSid $user.Sid -UserProfile $user.ProfilePath)
+        $active = @($autostart | Where-Object { $_.Enabled })
+        & $finding ("Autostart: {0} aktive Einträge ({1} deaktiviert)" -f $active.Count, ($autostart.Count - $active.Count))
+        foreach ($entry in $active) { Write-TaskLog ("Autostart aktiv ({0}): {1} = {2}{3}" -f $entry.Scope, $entry.Name, $(if ($entry.Command.Length -gt 120) { $entry.Command.Substring(0,120) + '…' } else { $entry.Command }), $(if ($entry.Missing) { '  [Datei fehlt – Rest einer Deinstallation]' } else { '' })) }
+        $orphans = @($active | Where-Object { $_.Missing })
+        if ($orphans.Count) {
+            & $finding ("Autostart-Reste (Programmdatei fehlt): {0}" -f (($orphans | ForEach-Object { $_.Name }) -join ', '))
+            & $recommend 4 ("{0} Autostart-Eintrag/-Einträge zeigen auf gelöschte Programme ({1}): im Task-Manager (Autostart) deaktivieren bzw. Reste mit dem Entfernungstool des Herstellers beseitigen." -f $orphans.Count, (($orphans | ForEach-Object { $_.Name }) -join ', '))
+        }
+        if ($active.Count -ge 12) { & $recommend 3 ("{0} Programme starten automatisch: im Task-Manager (Registerkarte Autostart) Unnötiges deaktivieren (Updater, Herstellertools, Messenger)." -f $active.Count) }
+    } catch { Write-TaskLog ("Autostart nicht lesbar: {0}" -f $_.Exception.Message) }
+
+    # ---- Virenschutz: zwei aktive Scanner bremsen sich gegenseitig
+    try {
+        $products = @(Get-CimInstance -Namespace 'root/SecurityCenter2' -ClassName AntiVirusProduct -ErrorAction Stop)
+        # Rest einer Deinstallation: im Sicherheitscenter noch registriert, Programmdatei fehlt (McAfee).
+        foreach ($product in $products) {
+            $exe = [Environment]::ExpandEnvironmentVariables([string]$product.pathToSignedProductExe)
+            $remnant = ($exe -and $exe -match '^[A-Za-z]:\\' -and -not (Test-Path -LiteralPath $exe)) -and [string]$product.displayName -notmatch '(?i)Windows Defender|Microsoft Defender'
+            $product | Add-Member -NotePropertyName Remnant -NotePropertyValue $remnant -Force
+        }
+        $activeAv = @($products | Where-Object { (([int]$_.productState -shr 12) -band 0xF) -eq 1 -and -not $_.Remnant })
+        & $finding ("Virenschutz: {0}" -f (($products | ForEach-Object { '{0} ({1})' -f $_.displayName, $(if ($_.Remnant) { 'REST einer Deinstallation – Programmdatei fehlt' } elseif ((([int]$_.productState -shr 12) -band 0xF) -eq 1) { 'aktiv' } else { 'inaktiv' }) }) -join ', '))
+        $remnants = @($products | Where-Object { $_.Remnant })
+        if ($remnants.Count) { & $recommend 3 ("Reste deinstallierter Virenscanner ({0}): mit dem Entfernungstool des Herstellers beseitigen (z. B. MCPR für McAfee, Avast Clear, AVG Clear, Norton Remove and Reinstall), danach Windows Defender prüfen." -f (($remnants | ForEach-Object { $_.displayName }) -join ', ')) }
+        if ($activeAv.Count -gt 1) { & $recommend 2 ("Mehrere Virenscanner gleichzeitig aktiv ({0}): nur einen behalten, die anderen deinstallieren." -f (($activeAv | ForEach-Object { $_.displayName }) -join ', ')) }
+    } catch { Write-TaskLog 'Virenschutz-Status nicht lesbar (Windows Server oder Sicherheitscenter nicht verfügbar).' }
+    $subscriptionSoftware = @(Invoke-SubscriptionSoftwareCheck)
+    if ($subscriptionSoftware.Count) { & $recommend 5 (Get-SubscriptionRecommendation $subscriptionSoftware) }
+
+    # ---- Energie: Energiesparplan und CPU-Drosselung
+    try {
+        $scheme = (Get-NativeOutput (Get-WindowsToolPath 'powercfg.exe') @('/getactivescheme')) -join ' '
+        & $finding ("Energieplan: {0}" -f (($scheme -replace '^[^:]*:\s*','') -replace '\s+',' ').Trim())
+        if ($scheme -match '(?i)a1841308-3541-4fab-bc81-f71556f20b4a') { & $recommend 2 "Energieplan 'Energiesparmodus' drosselt die CPU: auf 'Ausbalanciert' umstellen (Systemsteuerung > Energieoptionen)." }
+        $throttle = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Processor-Power'; Id = 37; StartTime = (Get-Date).AddDays(-7) } -MaxEvents 200 -ErrorAction SilentlyContinue)
+        if ($throttle.Count) {
+            & $finding ("CPU-Drosselung durch die Firmware: {0}x in 7 Tagen (Ereignis 37)" -f $throttle.Count)
+            & $recommend 2 'Die Firmware drosselt die CPU (Temperatur/Stromversorgung): Lüfter/Kühlkörper reinigen, Wärmeleitpaste, Netzteil bzw. Akku/Ladegerät prüfen; Temperaturen mit HWMonitor kontrollieren.'
+        }
+    } catch {}
+
+    # ---- Datenträgerzustand
+    try { Get-PhysicalDisk -ErrorAction Stop | Where-Object { [string]$_.BusType -notin $script:ExternalBusTypes } | ForEach-Object { Write-TaskLog ("Datenträger {0}: {1}; Bus {2}; Zustand {3}; Status {4}" -f $_.FriendlyName, $_.MediaType, $_.BusType, $_.HealthStatus, ($_.OperationalStatus -join ', ')) } } catch { Write-TaskLog 'Datenträgerzustand über den Storage-Anbieter nicht verfügbar.' }
+
+    # ---- Ergebnis
+    Complete-Recommendations -List $recommendations -NoneText 'Keine typische Bremse gefunden. Weitere Ansätze: Malware-Prüfung (AdwCleaner/Emsisoft), Browser-Erweiterungen, Temperaturen unter Last (HeavyLoad + HWMonitor).'
+    Write-TaskLog 'Hinweis: CPU- und Speicherwerte sind Messungen während der Analyse; Temperaturen zeigt HWMonitor.'
+}
+
+function Remove-OldTemporaryFiles {
+    # Entfernt Dateien, die älter als $Days Tage sind (0 = alle), und danach leere Unterordner. Rückgabe: freigegebene Bytes.
+    # Getestet: Get-ChildItem -Recurse folgt in PS 5.1 keinen Verzeichnis-Junctions; reparse-markierte Dateien werden zusätzlich ausgelassen.
+    param([Parameter(Mandatory=$true)][string]$Path,[int]$Days = 7,[switch]$Quiet)
+    if (-not (Test-Path -LiteralPath $Path -PathType Container)) { Write-TaskLog "Ordner nicht gefunden: $Path"; return [int64]0 }
+    $cutoff = (Get-Date).AddDays(-$Days)
+    $files = @(Get-ChildItem -LiteralPath $Path -Force -Recurse -File -ErrorAction SilentlyContinue |
+        Where-Object { ($Days -le 0 -or $_.LastWriteTime -lt $cutoff) -and -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) })
+    $removed = 0; $skipped = 0; [int64]$freed = 0
+    foreach ($file in $files) {
+        try { $size = $file.Length; Remove-Item -LiteralPath $file.FullName -Force -ErrorAction Stop; $removed++; $freed += $size }
+        catch { $skipped++; if ($skipped -le 20) { Write-TaskLog ("Übersprungen: {0} ({1})" -f $file.FullName, $_.Exception.Message) } }
+    }
+    if ($skipped -gt 20) { Write-TaskLog ("… und {0} weitere übersprungene Dateien (in Benutzung)." -f ($skipped - 20)) }
+    # Leere Unterordner entfernen (tiefste zuerst; Junctions/Reparse-Ordner nie anfassen).
+    $emptyRemoved = 0
+    foreach ($folder in @(Get-ChildItem -LiteralPath $Path -Force -Recurse -Directory -ErrorAction SilentlyContinue | Where-Object { -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } | Sort-Object { $_.FullName.Length } -Descending)) {
+        try { if (-not @(Get-ChildItem -LiteralPath $folder.FullName -Force -ErrorAction Stop).Count -and ($Days -le 0 -or $folder.LastWriteTime -lt $cutoff)) { Remove-Item -LiteralPath $folder.FullName -Force -ErrorAction Stop; $emptyRemoved++ } } catch {}
+    }
+    $ageText = if ($Days -le 0) { 'alle' } else { "älter als $Days Tage" }
+    # -Quiet: Einzelordner (Caches) nur ins Protokoll, nicht in den Sitzungsbericht (dort steht die Summe je Bereich).
+    Write-TaskLog ("{6}{0}: {1} Dateien ({2}) entfernt, {3:N0} MB frei geworden; {4} übersprungen; {5} leere Ordner entfernt." -f $Path, $removed, $ageText, ($freed / 1MB), $skipped, $emptyRemoved, $(if ($Quiet) { 'Bereinigt: ' } else { '' }))
+    return $freed
+}
+
+# ---------------------------------------------------------------------------
+# Bereinigung. NIE bereinigt werden (bewusst, bitte nicht "nachrüsten"):
+#   C:\Windows\Installer    – ohne ihn funktionieren Deinstallation/Reparatur vieler Programme nicht mehr
+#   WinSxS von Hand, DISM /ResetBase – macht installierte Updates unentfernbar ("Kumulatives Update entfernen" ginge nicht mehr)
+#   alte Treiber im DriverStore, Wiederherstellungspunkte, Prefetch (Startbeschleunigung), Schriftarten-Cache, Auslagerungsdatei
+# ---------------------------------------------------------------------------
+
+function Remove-FolderTree {
+    # Entfernt einen Ordner samt Inhalt, auch wenn er TrustedInstaller gehört (Windows.old, $Windows.~BT). Rückgabe: freigegebene Bytes.
+    param([Parameter(Mandatory=$true)][string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return [int64]0 }
+    $before = Get-FolderSizeBytes $Path
+    $icacls = Get-WindowsToolPath 'icacls.exe'
+    # Besitz und Vollzugriff für die Administratoren (SID, sprachunabhängig), danach löschen.
+    [void](Invoke-NativeCommand $icacls @($Path,'/setowner','*S-1-5-32-544','/T','/C','/Q') "Besitz übernehmen: $Path" -NoIssue)
+    [void](Invoke-NativeCommand $icacls @($Path,'/grant','*S-1-5-32-544:F','/T','/C','/Q') "Zugriff erteilen: $Path" -NoIssue)
+    [void](Invoke-NativeCommand (Join-Path $env:WINDIR 'System32\cmd.exe') @('/c','rd','/s','/q',$Path) "Ordner löschen: $Path" -NoIssue)
+    $after = Get-FolderSizeBytes $Path
+    if (Test-Path -LiteralPath $Path) { Write-TaskLog ("{0} konnte nicht vollständig entfernt werden (Rest {1:N0} MB, Dateien in Benutzung)." -f $Path, ($after / 1MB)) }
+    return [int64][Math]::Max([int64]0, $before - $after)
+}
+
+function Invoke-UserTempCleanup {
+    # Benutzer-Temp und Caches des angemeldeten Benutzers. Alles hier wird bei Bedarf neu aufgebaut.
+    # -Temp: Temp-Dateien, Programm-/Grafik-Caches, Miniaturansichten; -Browser: Browser-Caches. -NoSummary: Summe meldet der Aufrufer.
+    param([Parameter(Mandatory=$true)]$User,[bool]$Temp=$true,[bool]$Browser=$true,[switch]$NoSummary)
+    $local = Join-Path $User.ProfilePath 'AppData\Local'; $localLow = Join-Path $User.ProfilePath 'AppData\LocalLow'
+    [int64]$total = 0
+    if ($Temp) {
+    $total += Remove-OldTemporaryFiles -Path (Join-Path $local 'Temp')
+    Write-TaskLog 'Caches (werden bei Bedarf automatisch neu aufgebaut):'
+    # Programm-Absturzabbilder (CrashDumps) sind Diagnosedaten -> nicht hier, sondern nur mit der Option "dumps" (Bereinigung).
+    foreach ($cache in @('Microsoft\Windows\INetCache','D3DSCache','NVIDIA\DXCache','NVIDIA\GLCache','AMD\DxCache','AMD\DxcCache','AMD\GLCache','AMD\VkCache')) {
+        $path = Join-Path $local $cache; if (Test-Path -LiteralPath $path) { $total += Remove-OldTemporaryFiles -Path $path -Days 0 -Quiet }
+    }
+    foreach ($cache in @('NVIDIA\PerDriverVersion\DXCache','NVIDIA\PerDriverVersion\GLCache','Intel\ShaderCache')) {
+        $path = Join-Path $localLow $cache; if (Test-Path -LiteralPath $path) { $total += Remove-OldTemporaryFiles -Path $path -Days 0 -Quiet }
+    }
+    # Miniaturansichten/Symbol-Cache: Explorer sperrt einen Teil; gesperrte Dateien werden übersprungen.
+    $explorerCache = Join-Path $local 'Microsoft\Windows\Explorer'
+    [int64]$thumbs = 0; $thumbCount = 0
+    foreach ($file in @(Get-ChildItem -LiteralPath $explorerCache -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -like 'thumbcache_*.db' -or $_.Name -like 'iconcache_*.db' })) {
+        try { $size = $file.Length; Remove-Item -LiteralPath $file.FullName -Force -ErrorAction Stop; $thumbs += $size; $thumbCount++ } catch {}
+    }
+    Write-TaskLog ("Miniaturansichten-Cache: {0} Dateien, {1:N0} MB frei geworden (in Benutzung befindliche übersprungen)." -f $thumbCount, ($thumbs / 1MB)); $total += $thumbs
+    }
+    if ($Browser) {
+    # Browser-Caches: nur Cache-Ordner (Anmeldungen, Cookies, Lesezeichen bleiben). Laufende Browser werden übersprungen.
+    $cacheNames = @('Cache','Code Cache','GPUCache','GrShaderCache','ShaderCache','DawnCache','DawnGraphiteCache','DawnWebGPUCache','cache2','startupCache','CacheStorage','Crashpad')
+    $browserProcesses = @{ 'Google Chrome'='chrome'; 'Microsoft Edge'='msedge'; 'Brave'='brave'; 'Vivaldi'='vivaldi'; 'Mozilla Firefox'='firefox'; 'Opera'='opera'; 'Opera GX'='opera' }
+    foreach ($mapping in (Get-BrowserProfileMappings)) {
+        $roots = @(Join-Path $local $mapping.SubPath) | Where-Object { Test-Path -LiteralPath $_ }
+        if (-not $roots.Count) { continue }
+        if (Get-Process -Name $browserProcesses[$mapping.Name] -ErrorAction SilentlyContinue) { Write-TaskLog ("{0} ist geöffnet (bei Edge evtl. im Hintergrund/Start-Boost) – Cache übersprungen. Browser schließen und Bereinigung wiederholen." -f $mapping.Name); continue }
+        [int64]$browserFreed = 0
+        foreach ($root in $roots) {
+            foreach ($folder in @(Get-ChildItem -LiteralPath $root -Directory -Force -Recurse -Depth 4 -ErrorAction SilentlyContinue | Where-Object { $_.Name -in $cacheNames -and -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) })) {
+                if ($folder.Name -eq 'CacheStorage' -and $folder.Parent.Name -ne 'Service Worker') { continue }
+                if (@($cacheNames | Where-Object { $folder.FullName -match ('\\' + [regex]::Escape($_) + '\\') }).Count) { continue }   # schon im übergeordneten Cache enthalten
+                $browserFreed += Remove-OldTemporaryFiles -Path $folder.FullName -Days 0 -Quiet
+            }
+        }
+        Write-TaskLog ("Browser-Cache {0}: {1:N0} MB frei geworden." -f $mapping.Name, ($browserFreed / 1MB)); $total += $browserFreed
+    }
+    }
+    $script:CleanupFreed += $total
+    if (-not $NoSummary) { Write-TaskLog ("Bereinigung abgeschlossen: insgesamt {0:N0} MB frei geworden." -f ($total / 1MB)) }
+}
+
+function Invoke-WindowsTempCleanup {
+    # Windows-Temp, Übermittlungsoptimierung, Update-Download-Cache, Setup-Reste, Komponentenspeicher.
+    # Optional (nur nach Rückfrage im Hauptfenster, -Option): windowsold, dumps, hiberfil.
+    # Teile über -Options: wintemp (Windows-Temp, Fehlerberichte > 30 Tage, Setup-Reste), updatecache, components; fehlen alle drei, laufen alle drei.
+    param([string]$Options = '',[switch]$NoSummary)
+    $selected = @($Options -split ',' | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ })
+    if (-not @($selected | Where-Object { $_ -in @('wintemp','updatecache','components','none') }).Count) { $selected += @('wintemp','updatecache','components') }
+    [int64]$total = 0
+    if ($selected -contains 'wintemp') {
+        $total += Remove-OldTemporaryFiles -Path (Join-Path $env:WINDIR 'Temp')
+        # Windows-Fehlerberichte nur, wenn älter als 30 Tage (jüngere sind Diagnosegrundlage).
+        foreach ($werFolder in 'ReportArchive','ReportQueue','Temp') { $total += Remove-OldTemporaryFiles -Path (Join-Path $env:ProgramData "Microsoft\Windows\WER\$werFolder") -Days 30 -Quiet }
+    }
+    # LiveKernelReports (Grafik-/Treiber-Hänger) sind Diagnosedaten -> nur mit der Option "dumps" (Rückfrage im Hauptfenster).
+    if ($selected -contains 'updatecache') { try {
+        $doCache = Join-Path $env:WINDIR 'ServiceProfiles\NetworkService\AppData\Local\Microsoft\Windows\DeliveryOptimization\Cache'
+        $before = Get-FolderSizeBytes $doCache
+        if (Get-Command Delete-DeliveryOptimizationCache -ErrorAction SilentlyContinue) { Delete-DeliveryOptimizationCache -Force -ErrorAction Stop }
+        $freedDo = [Math]::Max([int64]0, $before - (Get-FolderSizeBytes $doCache)); $total += $freedDo
+        Write-TaskLog ("Übermittlungsoptimierung (Update-Verteilung im Netz): Cache geleert, {0:N0} MB frei geworden." -f ($freedDo / 1MB))
+    } catch { Write-TaskLog ("Cache der Übermittlungsoptimierung nicht geleert: {0}" -f $_.Exception.Message) } }
+    # Update-Download-Cache nur, wenn kein Update auf einen Neustart wartet (dann werden die Dateien noch gebraucht).
+    $download = Join-Path $env:WINDIR 'SoftwareDistribution\Download'
+    $rebootPending = (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -or (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') -or (Test-Path -LiteralPath (Join-Path $env:WINDIR 'WinSxS\pending.xml'))
+    if ($rebootPending -and ($selected -contains 'updatecache' -or $selected -contains 'components')) { Write-TaskLog 'Update-Download-Cache und Komponentenspeicher übersprungen: Ein Update wartet auf den Neustart. Nach dem Neustart erneut bereinigen.' }
+    elseif (-not $rebootPending) {
+        if ($selected -contains 'updatecache' -and (Test-Path -LiteralPath $download)) {
+            Stop-UpdateServices
+            try { $total += Remove-OldTemporaryFiles -Path $download -Days 0 }
+            finally { foreach ($serviceName in @('cryptsvc','bits','wuauserv')) { try { Start-Service -Name $serviceName -ErrorAction Stop } catch { Write-TaskLog ("Dienst {0} nicht gestartet (startet bei Bedarf selbst): {1}" -f $serviceName, $_.Exception.Message) } } }
+            Write-TaskLog 'Update-Download-Cache geleert; Windows lädt benötigte Updates bei Bedarf neu.'
+        }
+        # Ersetzte Update-Altstände entfernen (das aktuelle Update bleibt deinstallierbar; bewusst KEIN /ResetBase).
+        if ($selected -contains 'components') {
+        $freeBefore = ([IO.DriveInfo]::new($env:SystemDrive)).AvailableFreeSpace
+        [void](Invoke-NativeCommand (Get-WindowsToolPath 'Dism.exe') @('/Online','/Cleanup-Image','/StartComponentCleanup') 'DISM Komponentenspeicher bereinigen' -SuccessCodes 0,3010)
+        $freedComponents = [Math]::Max([int64]0, ([IO.DriveInfo]::new($env:SystemDrive)).AvailableFreeSpace - $freeBefore); $total += $freedComponents
+        Write-TaskLog ("Komponentenspeicher bereinigt: ca. {0:N0} MB frei geworden." -f ($freedComponents / 1MB))
+        }
+    }
+    # Setup-Reste: ohne Windows.old (also ohne Rückkehrmöglichkeit) und ohne laufendes Setup bedenkenlos; sonst nur mit der Windows.old-Option.
+    $setupRunning = [bool](Get-Process -Name 'SetupHost','setupprep','SetupPlatform','WindowsUpdateBox' -ErrorAction SilentlyContinue)
+    $windowsOld = Join-Path $env:SystemDrive 'Windows.old'
+    foreach ($leftover in @(if ($selected -contains 'wintemp' -or $selected -contains 'windowsold') { '$Windows.~BT','$Windows.~WS' })) {
+        $path = Join-Path ($env:SystemDrive + '\') $leftover
+        if (-not (Test-Path -LiteralPath $path)) { continue }
+        if ($setupRunning) { Write-TaskLog "$path übersprungen: Ein Windows-Setup läuft gerade."; continue }
+        if ((Test-Path -LiteralPath $windowsOld) -and $selected -notcontains 'windowsold') { Write-TaskLog "$path bleibt erhalten (gehört zur möglichen Rückkehr zur vorherigen Windows-Version)."; continue }
+        $freed = Remove-FolderTree -Path $path; $total += $freed; Write-TaskLog ("Setup-Reste {0} entfernt: {1:N0} MB frei geworden." -f $path, ($freed / 1MB))
+    }
+    # ---- Optionen (nur nach ausdrücklicher Rückfrage)
+    if ($selected -contains 'windowsold' -and (Test-Path -LiteralPath $windowsOld)) {
+        if ($setupRunning) { Write-TaskLog 'Windows.old übersprungen: Ein Windows-Setup läuft gerade.' }
+        else { $freed = Remove-FolderTree -Path $windowsOld; $total += $freed; Write-TaskLog ("Windows.old entfernt: {0:N0} MB frei geworden. Eine Rückkehr zur vorherigen Windows-Version ist nicht mehr möglich." -f ($freed / 1MB)) }
+    }
+    if ($selected -contains 'dumps') {
+        [int64]$dumpFreed = 0
+        $fullDump = Join-Path $env:WINDIR 'MEMORY.DMP'
+        if (Test-Path -LiteralPath $fullDump -PathType Leaf) { try { $size = (Get-Item -LiteralPath $fullDump -Force).Length; Remove-Item -LiteralPath $fullDump -Force -ErrorAction Stop; $dumpFreed += $size } catch { Write-TaskLog ("MEMORY.DMP nicht gelöscht: {0}" -f $_.Exception.Message) } }
+        $dumpFreed += Remove-OldTemporaryFiles -Path (Join-Path $env:WINDIR 'Minidump') -Days 0
+        $dumpFreed += Remove-OldTemporaryFiles -Path (Join-Path $env:WINDIR 'LiveKernelReports') -Days 0
+        try { $taskUser = Get-TaskUser; $crash = Join-Path $taskUser.ProfilePath 'AppData\Local\CrashDumps'; if (Test-Path -LiteralPath $crash) { $dumpFreed += Remove-OldTemporaryFiles -Path $crash -Days 0 -Quiet } } catch {}
+        $total += $dumpFreed; Write-TaskLog ("Speicherabbilder (Bluescreens, Kernel-Berichte, Programm-Abstürze) entfernt: {0:N0} MB frei geworden." -f ($dumpFreed / 1MB))
+    }
+    if ($selected -contains 'hiberfil') {
+        $hiberfil = Join-Path $env:SystemDrive 'hiberfil.sys'
+        $size = 0; try { $size = (Get-Item -LiteralPath $hiberfil -Force -ErrorAction Stop).Length } catch {}
+        if ((Invoke-NativeCommand (Get-WindowsToolPath 'powercfg.exe') @('/hibernate','off') 'Ruhezustand ausschalten') -eq 0) {
+            $total += $size; Write-TaskLog ("Ruhezustand ausgeschaltet, hiberfil.sys entfernt: {0:N0} MB frei geworden. Schnellstart und Ruhezustand sind damit aus (wieder an: powercfg /hibernate on)." -f ($size / 1MB))
+        }
+    }
+    $script:CleanupFreed += $total
+    if (-not $NoSummary) { Write-TaskLog ("Bereinigung abgeschlossen: insgesamt {0:N0} MB frei geworden." -f ($total / 1MB)) }
+}
+
+function Invoke-CombinedCleanup {
+    # Aufgabe "Bereinigung": die im Hauptfenster einzeln bestätigten Teile nacheinander (-Options, kommagetrennt):
+    # user, browser, wintemp, updatecache, components, windowsold, dumps, hiberfil.
+    param([string]$Options = '')
+    $selected = @($Options -split ',' | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ })
+    if (-not $selected.Count) { Write-TaskLog 'Keine Bereinigung ausgewählt.'; return }
+    [int64]$script:CleanupFreed = 0
+    $names = @{user='Benutzer-Temp und Programm-Caches';browser='Browser-Caches';wintemp='Windows-Temp und alte Fehlerberichte';updatecache='Update-Caches';components='Komponentenspeicher';windowsold='Windows.old';dumps='Speicherabbilder';hiberfil='Ruhezustandsdatei'}
+    Write-TaskLog ('Ausgewählt: {0}' -f ((@($selected | ForEach-Object { if ($names.ContainsKey($_)) { $names[$_] } else { $_ } })) -join ', '))
+    if ($selected -contains 'user' -or $selected -contains 'browser') {
+        $user = Get-TaskUser
+        Write-TaskLog "Benutzerkonto: $($user.Name)"
+        Invoke-UserTempCleanup -User $user -Temp ($selected -contains 'user') -Browser ($selected -contains 'browser') -NoSummary
+    }
+    $windowsParts = @($selected | Where-Object { $_ -in @('wintemp','updatecache','components','windowsold','dumps','hiberfil') })
+    if ($windowsParts.Count) {
+        # Ohne einen der drei Grundteile würde Invoke-WindowsTempCleanup alle drei ausführen -> Platzhalter 'none'.
+        if (-not @($windowsParts | Where-Object { $_ -in @('wintemp','updatecache','components') }).Count) { $windowsParts += 'none' }
+        Invoke-WindowsTempCleanup -Options ($windowsParts -join ',') -NoSummary
+    }
+    Write-TaskLog ("Bereinigung abgeschlossen: insgesamt {0:N0} MB frei geworden." -f ($script:CleanupFreed / 1MB))
+}
+
+function Get-InternalDriveLetters {
+    $excludedBusTypes = @('USB','SD','1394','iSCSI','Fibre Channel','Unknown','Virtual','File Backed Virtual')
+    $disks = @(Get-Disk -ErrorAction Stop | Where-Object { $bus = [string]$_.BusType; $bus -and $bus -notin $excludedBusTypes })
+    $diskNumbers = @($disks | ForEach-Object { [int]$_.Number })
+    $partitions = @(Get-Partition -ErrorAction Stop | Where-Object { $diskNumbers -contains [int]$_.DiskNumber -and $_.DriveLetter })
+    return @($partitions | ForEach-Object { ([string]$_.DriveLetter).ToUpperInvariant() } | Sort-Object -Unique)
+}
+
+function Write-OptimizeOutput {
+    # Ausgabe von Optimize-Volume -Verbose ohne Fortschritts- und Leerzeilen; mehrzeilige Berichtsblöcke zeilenweise.
+    param($Line)
+    if ($null -eq $Line) { return }
+    foreach ($part in ([string]$Line -split "`r?`n")) {
+        $text = $part.Trim()
+        if (-not $text -or $text -match '\d+\s?%\s+abgeschlossen|\d+\s?%\s+complete') { continue }
+        Write-TaskLog $text
+    }
+}
+
+function Invoke-ChkdskOnlineScan {
+    # CHKDSK /scan im laufenden Windows. Ausgabe OEM (bei ANSI-Ausgabe korrigiert Invoke-NativeCommand die Umlaute).
+    # Code ungleich 0 mit "online behoben" ist kein Fehler (Code 5, verlorene Datei online wieder eingehängt).
+    param([string]$Drive)
+    $script:ChkdskFixedOnline = $false
+    $code = Invoke-NativeCommand (Get-WindowsToolPath 'chkdsk.exe') @($Drive,'/scan') 'CHKDSK Online-Scan' -NoIssue -OnLine { param($text) if ($text -match '(?i)online behoben|online repariert|fixed online|corrected online') { $script:ChkdskFixedOnline = $true } }
+    if ($code -eq 0) { return }
+    if ($script:ChkdskFixedOnline) { Write-TaskLog ("BEFUND: CHKDSK hat Dateisystemfehler auf {0} gefunden und im laufenden Betrieb behoben (Code {1}) – keine weitere Aktion nötig." -f $Drive, $code) }
+    else { Add-TaskIssue ("CHKDSK Online-Scan meldete Rückgabecode {0}." -f $code) }
+}
+
+function Invoke-OptimizeInternalVolumes {
+    # Passend zum Laufwerkstyp: SSD = TRIM, HDD = Defragmentierung (wie Windows' eigene Laufwerksoptimierung). Externe Laufwerke werden nicht angefasst.
+    try { $letters = @(Get-InternalDriveLetters) }
+    catch { Add-TaskIssue ("Interne Laufwerke nicht sicher ermittelbar: {0}" -f $_.Exception.Message); return }
+    if (-not $letters.Count) { Write-TaskLog 'Keine internen Laufwerke mit Laufwerksbuchstaben gefunden.'; return }
+    Write-TaskLog ("Interne Laufwerke: {0}" -f (($letters | ForEach-Object { '{0}:' -f $_ }) -join ', '))
+    $mediaByDisk = @{}; try { foreach ($physical in @(Get-PhysicalDisk -ErrorAction Stop)) { $mediaByDisk[[string]$physical.DeviceId] = [string]$physical.MediaType } } catch {}
+    foreach ($letter in $letters) {
+        $media = 'Unspecified'
+        try { $diskNumber = [string](Get-Partition -DriveLetter $letter -ErrorAction Stop | Select-Object -First 1).DiskNumber; if ($mediaByDisk.ContainsKey($diskNumber)) { $media = $mediaByDisk[$diskNumber] } } catch {}
+        try {
+            if ($media -eq 'HDD') {
+                Write-TaskLog "Laufwerk ${letter}: ist eine Festplatte (HDD) – Defragmentierung wird ausgeführt (kann je nach Füllstand lange dauern)."
+                $output = @(Optimize-Volume -DriveLetter ([char]$letter) -Defrag -Verbose -ErrorAction Stop 4>&1)
+                foreach ($line in $output) { Write-OptimizeOutput $line }   # ohne Fortschrittszeilen (108 Zeilen "% abgeschlossen")
+                Write-TaskLog "Defragmentierung für Laufwerk ${letter}: abgeschlossen."
+            } else {
+                Write-TaskLog ("Fordere TRIM für Laufwerk {0}: an ({1})." -f $letter, $(if ($media -eq 'SSD') { 'SSD' } else { 'Typ unbekannt' }))
+                $output = @(Optimize-Volume -DriveLetter ([char]$letter) -ReTrim -Verbose -ErrorAction Stop 4>&1)
+                foreach ($line in $output) { Write-OptimizeOutput $line }   # ohne Fortschrittszeilen (108 Zeilen "% abgeschlossen")
+                Write-TaskLog "TRIM-Anforderung für Laufwerk ${letter}: abgeschlossen."
+            }
+        } catch { Write-TaskLog ("Optimierung für Laufwerk {0}: nicht unterstützt oder fehlgeschlagen: {1}" -f $letter, $_.Exception.Message) }
+    }
+    # Automatische Optimierung von Windows (geplante Aufgabe) prüfen.
+    try {
+        $scheduled = Get-ScheduledTask -TaskPath '\Microsoft\Windows\Defrag\' -TaskName 'ScheduledDefrag' -ErrorAction Stop
+        if ([string]$scheduled.State -eq 'Disabled') { Add-TaskIssue 'Die automatische Laufwerksoptimierung von Windows ist deaktiviert (Aufgabenplanung: Defrag\ScheduledDefrag) – wieder aktivieren empfohlen.' }
+        else { Write-TaskLog 'Automatische Laufwerksoptimierung von Windows ist aktiv.' }
+    } catch {}
+}
+
+# ---------------------------------------------------------------------------
+# Reparatur
+# ---------------------------------------------------------------------------
+
+function Get-SystemProtectionState {
+    # Computerschutz (Systemwiederherstellung) für das Systemlaufwerk: aktiv, aus oder per Gruppenrichtlinie gesperrt.
+    $drive = $env:SystemDrive.TrimEnd('\').ToUpperInvariant()
+    $globalOn = $false; $clients = $null; $blocked = $false
+    try { $globalOn = ([int](Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore' -ErrorAction Stop).RPSessionInterval -eq 1) } catch {}
+    try {
+        $clientKey = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SPP\Clients' -ErrorAction Stop
+        $clients = (@($clientKey.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' } | ForEach-Object { @($_.Value) -join ' ' }) -join ' ')
+    } catch {}
+    # Geschützte Laufwerke stehen dort als "...:(C%3A)"; fehlt die Liste ganz, gilt der globale Schalter.
+    $driveListed = if ($clients) { $clients -match [regex]::Escape('(' + $drive.Replace(':','%3A') + ')') } else { $true }
+    try {
+        $policy = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\SystemRestore' -ErrorAction Stop
+        $blocked = ([int]$policy.DisableSR -eq 1 -or [int]$policy.DisableConfig -eq 1)
+    } catch {}
+    return [pscustomobject]@{ Drive=$drive; Enabled=($globalOn -and $driveListed -and -not $blocked); BlockedByPolicy=$blocked }
+}
+
+function Enable-SystemProtection {
+    $drive = $env:SystemDrive.TrimEnd('\') + '\'
+    # Ohne Volumeschattenkopie-Dienste kann Windows keine Wiederherstellungspunkte anlegen.
+    foreach ($serviceName in 'VSS','swprv') {
+        try {
+            $service = Get-CimInstance -ClassName Win32_Service -Filter "Name='$serviceName'" -ErrorAction Stop
+            if ($service -and $service.StartMode -eq 'Disabled') { Set-Service -Name $serviceName -StartupType Manual -ErrorAction Stop; Write-TaskLog "Dienst $serviceName war deaktiviert und steht jetzt auf 'Manuell'." }
+        } catch { Write-TaskLog ("Dienst {0} konnte nicht umgestellt werden: {1}" -f $serviceName, $_.Exception.Message) }
+    }
+    Enable-ComputerRestore -Drive $drive -ErrorAction Stop
+    Write-TaskLog "Computerschutz für $drive aktiviert."
+}
+
+function New-SafetyRestorePoint {
+    # Legt vor einer Reparatur einen Wiederherstellungspunkt an. Mit -EnableProtection wird ein ausgeschalteter Computerschutz
+    # vorher aktiviert; schlägt der Punkt dann fehl, bricht die Reparatur ab (der Benutzer hat ausdrücklich einen Punkt verlangt).
+    # Ohne Wiederherstellungspunkt (abgesicherter Modus, Schutz aus/gesperrt, Fehler) wird stattdessen die Registry gesichert
+    # (Format des WinLiveStick, offline zurückspielbar).
+    param([Parameter(Mandatory=$true)][string]$Description,[switch]$EnableProtection)
+    $backupReason = ($Description -replace '^System-Service-Kit:\s*','')
+    if (Test-SafeMode) {
+        Write-TaskLog 'Computerschutz: Im abgesicherten Modus kann Windows keine Wiederherstellungspunkte anlegen (der Volumeschattenkopie-Dienst läuft nicht). Stattdessen wird die Registry gesichert.'
+        if (-not (New-RegistryBackupPoint -Reason $backupReason)) { throw 'Weder Wiederherstellungspunkt noch Registry-Sicherung möglich. Die Aufgabe wurde zur Sicherheit nicht gestartet.' }
+        return
+    }
+    $state = Get-SystemProtectionState
+    $newlyEnabled = $false
+    if (-not $state.Enabled) {
+        if (-not $EnableProtection) {
+            Write-TaskLog "Computerschutz für $($state.Drive) ist nicht aktiv; es wird ohne Wiederherstellungspunkt gearbeitet (so ausgewählt). Stattdessen wird die Registry gesichert."
+            [void](New-RegistryBackupPoint -Reason $backupReason)
+            return
+        }
+        if ($state.BlockedByPolicy) { throw 'Der Computerschutz ist per Gruppenrichtlinie gesperrt und kann nicht aktiviert werden. Die Reparatur wurde nicht gestartet.' }
+        try { Enable-SystemProtection; $newlyEnabled = $true }
+        catch { throw ("Computerschutz konnte nicht aktiviert werden: {0} Die Reparatur wurde nicht gestartet." -f $_.Exception.Message) }
+    }
+
+    # Windows erlaubt normalerweise nur einen Punkt pro 24 Stunden – die Sperre für diesen Aufruf aufheben und danach zurücksetzen.
+    $restoreKey = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore'
+    $previousFrequency = (Get-ItemProperty -LiteralPath $restoreKey -ErrorAction SilentlyContinue).SystemRestorePointCreationFrequency
+    try {
+        Set-ItemProperty -LiteralPath $restoreKey -Name 'SystemRestorePointCreationFrequency' -Value 0 -Type DWord -ErrorAction Stop
+        $countBefore = @(Get-ComputerRestorePoint -ErrorAction SilentlyContinue).Count
+        $messages = @(Checkpoint-Computer -Description $Description -RestorePointType 'MODIFY_SETTINGS' -ErrorAction Stop 3>&1)
+        foreach ($message in $messages) { Write-TaskLog ("Hinweis Computerschutz: {0}" -f $message) }
+        $points = @(Get-ComputerRestorePoint -ErrorAction SilentlyContinue)
+        if ($points.Count -le $countBefore) { throw 'Windows hat keinen neuen Wiederherstellungspunkt gemeldet.' }
+        $latest = $points | Sort-Object SequenceNumber | Select-Object -Last 1
+        Write-TaskLog ("Wiederherstellungspunkt angelegt: {0} (Nr. {1})" -f $Description, $latest.SequenceNumber)
+    } catch {
+        $message = "Wiederherstellungspunkt konnte nicht angelegt werden: $($_.Exception.Message)"
+        if ($EnableProtection) { throw "$message Die Reparatur wurde zur Sicherheit nicht gestartet." }
+        Add-TaskIssue $message
+        [void](New-RegistryBackupPoint -Reason $backupReason)
+    } finally {
+        if ($null -eq $previousFrequency) { Remove-ItemProperty -LiteralPath $restoreKey -Name 'SystemRestorePointCreationFrequency' -ErrorAction SilentlyContinue }
+        else { Set-ItemProperty -LiteralPath $restoreKey -Name 'SystemRestorePointCreationFrequency' -Value $previousFrequency -Type DWord -ErrorAction SilentlyContinue }
+    }
+    if ($newlyEnabled) {
+        # Speicherplatz für Wiederherstellungspunkte auf 5 % begrenzen (die Zuordnung existiert erst nach dem ersten Punkt).
+        $systemDrive = $env:SystemDrive.TrimEnd('\')
+        $code = Invoke-NativeCommand (Get-WindowsToolPath 'vssadmin.exe') @('Resize','ShadowStorage',"/For=$systemDrive","/On=$systemDrive",'/MaxSize=5%') 'Speicher für Computerschutz auf 5 % begrenzen' -NoIssue
+        if ($code -eq 0) { Write-TaskLog "Computerschutz: maximal 5 % von $systemDrive für Wiederherstellungspunkte." }
+    }
+}
+
+function Get-StickInstallWim {
+    # Sucht auf angeschlossenen Laufwerken (WinLiveStick-Datenpartition) <LW>\sources\install*.wim mit passender Edition.
+    # Rückgabe: @{ Path; Index; Name } oder $null. Online ist /Source:WIM:<Datei>:<Index> erlaubt (offline nicht).
+    try {
+        $cv = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction Stop
+        $build = [int]$cv.CurrentBuildNumber; $family = if ($build -ge 22000) { 'Windows 11' } else { 'Windows 10' }
+        $editionName = switch ([string]$cv.EditionID) { 'Core' { 'Home' } 'CoreN' { 'Home N' } 'CoreSingleLanguage' { 'Home Single Language' } 'Professional' { 'Pro' } 'ProfessionalN' { 'Pro N' } 'Education' { 'Education' } 'Enterprise' { 'Enterprise' } default { [string]$cv.EditionID } }
+        $wanted = "$family $editionName"
+        $names = if ($family -eq 'Windows 11') { 'install_win11.wim','install.wim' } else { 'install_win10.wim','install.wim' }
+        foreach ($drive in [IO.DriveInfo]::GetDrives()) {
+            if (-not $drive.IsReady -or $drive.RootDirectory.FullName -eq ($env:SystemDrive + '\')) { continue }
+            foreach ($name in $names) {
+                $wim = Join-Path $drive.RootDirectory.FullName "sources\$name"
+                if (-not (Test-Path -LiteralPath $wim -PathType Leaf)) { continue }
+                foreach ($image in @(Get-WindowsImage -ImagePath $wim -ErrorAction SilentlyContinue)) {
+                    if ([string]$image.ImageName -eq $wanted) { return [pscustomobject]@{ Path = $wim; Index = [int]$image.ImageIndex; Name = $image.ImageName } }
+                }
+            }
+        }
+    } catch {}
+    return $null
+}
+
+function Invoke-SystemRepair {
+    Write-TaskLog 'Windows-Reparatur gestartet. Es wird kein automatischer Neustart ausgeführt.'
+    New-SafetyRestorePoint -Description 'System-Service-Kit: vor Windows-Reparatur' -EnableProtection:$EnableSystemProtection
+    $dism = Get-WindowsToolPath 'Dism.exe'
+    $safeMode = Test-SafeMode
+    if ($safeMode) { Write-TaskLog 'Hinweis: Im abgesicherten Modus steht Windows Update als Reparaturquelle für DISM meist nicht zur Verfügung. Ist ein WinLiveStick mit install.wim angeschlossen, wird dieser als Quelle genutzt; sonst DISM RestoreHealth nach dem normalen Start wiederholen.' }
+    [void](Invoke-NativeCommand $dism @('/Online','/Cleanup-Image','/CheckHealth') 'DISM CheckHealth' -SuccessCodes 0,3010)
+    [void](Invoke-NativeCommand $dism @('/Online','/Cleanup-Image','/ScanHealth') 'DISM ScanHealth' -SuccessCodes 0,3010)
+    $restoreCode = Invoke-NativeCommand $dism @('/Online','/Cleanup-Image','/RestoreHealth') 'DISM RestoreHealth' -SuccessCodes 0,3010 -OnLine $script:DismFindingCheck
+    if ($restoreCode -notin 0,3010 -and -not $safeMode) {
+        # Erfahrung WinLiveStick (0x800f0915): Altstände im Komponentenspeicher bereinigen und erneut reparieren.
+        Write-TaskLog 'DISM RestoreHealth war nicht erfolgreich: Komponentenspeicher bereinigen (StartComponentCleanup) und erneut versuchen.'
+        [void](Invoke-NativeCommand $dism @('/Online','/Cleanup-Image','/StartComponentCleanup') 'DISM StartComponentCleanup' -SuccessCodes 0,3010)
+        $restoreCode = Invoke-NativeCommand $dism @('/Online','/Cleanup-Image','/RestoreHealth') 'DISM RestoreHealth (2. Versuch)' -SuccessCodes 0,3010 -OnLine $script:DismFindingCheck
+        if ($restoreCode -in 0,3010) { Write-TaskLog 'DISM RestoreHealth im 2. Versuch erfolgreich.' }
+    }
+    if ($restoreCode -notin 0,3010) {
+        # Keine Quelle über Windows Update (0x800f081f/0x800f0906/0x800f0915, v. a. im abgesicherten Modus): install.wim vom Stick versuchen.
+        $source = Get-StickInstallWim
+        if ($source) {
+            Write-TaskLog ("Reparaturquelle vom Stick: {0} (Index {1}, {2}). Hinweis: Ist das Abbild älter als das installierte Windows, lassen sich neuere Komponenten daraus nicht reparieren." -f $source.Path, $source.Index, $source.Name)
+            $restoreCode = Invoke-NativeCommand $dism @('/Online','/Cleanup-Image','/RestoreHealth',("/Source:WIM:{0}:{1}" -f $source.Path, $source.Index),'/LimitAccess') 'DISM RestoreHealth (Quelle Stick)' -SuccessCodes 0,3010 -OnLine $script:DismFindingCheck
+            if ($restoreCode -in 0,3010) { Write-TaskLog 'DISM RestoreHealth mit der Quelle vom Stick erfolgreich.' }
+        } else { Write-TaskLog 'Keine passende install.wim auf einem angeschlossenen Stick gefunden (Ordner sources).' }
+    }
+    $sfcCode = Invoke-NativeCommand (Get-WindowsToolPath 'sfc.exe') @('/scannow') 'SFC scannow' -OutputEncoding Unicode
+    if ($restoreCode -eq -2146498283 -and $sfcCode -eq 0) {
+        Write-TaskLog 'Einordnung: DISM 0x800f0915 bei sauberem SFC betrifft nur Altstände im Komponentenspeicher, nicht die aktiven Systemdateien – für Start und Betrieb unkritisch. Später im normalen Modus mit Internet erneut "Windows reparieren"; bleibt der Befund, ist er ohne Folgen.'
+    }
+    if ($safeMode) { Write-TaskLog 'CHKDSK /scan übersprungen: Im abgesicherten Modus läuft der dafür nötige Schattenkopie-Dienst nicht (Code 11). Nach dem normalen Start wiederholen oder mit dem WinLiveStick offline prüfen.' }
+    else { Invoke-ChkdskOnlineScan $env:SystemDrive }
+    Write-TaskLog 'Windows-Reparatur abgeschlossen. Bitte die gemeldeten Rückgabecodes und Details prüfen.'
+}
+
+function Remove-OldUpdateCacheBackups {
+    # Entfernt nur die von diesem Kit angelegten *.bak_JJJJMMTT_HHMMSS-Ordner, die älter als 14 Tage sind.
+    $cutoff = (Get-Date).AddDays(-14)
+    foreach ($parent in @($env:WINDIR, (Join-Path $env:WINDIR 'System32'))) {
+        foreach ($folder in @(Get-ChildItem -LiteralPath $parent -Directory -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(SoftwareDistribution|catroot2)\.bak_\d{8}_\d{6}$' -and $_.CreationTime -lt $cutoff })) {
+            try { Remove-Item -LiteralPath $folder.FullName -Recurse -Force -ErrorAction Stop; Write-TaskLog "Alte Cache-Sicherung entfernt: $($folder.FullName)" }
+            catch { Write-TaskLog ("Alte Cache-Sicherung nicht vollständig entfernt: {0}; {1}" -f $folder.FullName, $_.Exception.Message) }
+        }
+    }
+}
+
+function Stop-UpdateServices {
+    foreach ($serviceName in @('bits','wuauserv','cryptsvc')) {
+        try {
+            $service = Get-Service -Name $serviceName -ErrorAction Stop
+            if ($service.Status -ne 'Stopped') { Stop-Service -Name $serviceName -Force -ErrorAction Stop; $service.WaitForStatus('Stopped',[TimeSpan]::FromSeconds(30)); Write-TaskLog "Dienst gestoppt: $serviceName" }
+            else { Write-TaskLog "Dienst lief bereits nicht: $serviceName" }
+        } catch { Write-TaskLog ("Dienst {0} konnte nicht gestoppt werden: {1}" -f $serviceName, $_.Exception.Message) }
+    }
+}
+
+function Invoke-WindowsUpdateRepair {
+    Write-TaskLog 'Windows-Update-Reparatur gestartet. Cache-Ordner werden umbenannt und nicht gelöscht.'
+    if (Test-SafeMode) {
+        # Im abgesicherten Modus starten wuauserv/BITS nicht -> Reparatur hier sinnlos.
+        Add-TaskIssue "Windows-Update-Reparatur im abgesicherten Modus nicht möglich: Die Dienste Windows Update und BITS starten dort nicht. Stattdessen 'Windows reparieren' (SFC, DISM mit Quelle vom Stick) ausführen und diese Aufgabe nach dem normalen Start wiederholen. Es wurde nichts geändert."
+        return
+    }
+    New-SafetyRestorePoint -Description 'System-Service-Kit: vor Windows-Update-Reparatur' -EnableProtection:$EnableSystemProtection
+    Remove-OldUpdateCacheBackups
+    Stop-UpdateServices
+
+    $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
+    foreach ($cachePath in @((Join-Path $env:WINDIR 'SoftwareDistribution'),(Join-Path $env:WINDIR 'System32\catroot2'))) {
+        if (-not (Test-Path -LiteralPath $cachePath -PathType Container)) { Write-TaskLog "Cache-Ordner nicht vorhanden: $cachePath"; continue }
+        $newName = '{0}.bak_{1}' -f (Split-Path -Leaf $cachePath), $stamp
+        $renamed = $false
+        for ($attempt = 1; $attempt -le 3 -and -not $renamed; $attempt++) {
+            try { Rename-Item -LiteralPath $cachePath -NewName $newName -ErrorAction Stop; $renamed = $true; Write-TaskLog "Cache gesichert: $cachePath -> $newName" }
+            catch {
+                # Windows startet wuauserv/cryptsvc gelegentlich sofort wieder -> erneut stoppen und nochmals versuchen.
+                if ($attempt -lt 3) { Start-Sleep -Seconds 3; Stop-UpdateServices }
+                else { Add-TaskIssue ("Cache konnte nicht umbenannt werden: {0}; {1}" -f $cachePath, $_.Exception.Message) }
+            }
+        }
+    }
+
+    foreach ($serviceName in @('cryptsvc','wuauserv','bits')) {
+        try { Start-Service -Name $serviceName -ErrorAction Stop; Write-TaskLog "Dienst gestartet: $serviceName" }
+        catch { Add-TaskIssue ("Dienst {0} konnte nicht gestartet werden: {1}" -f $serviceName, $_.Exception.Message) }
+    }
+    [void](Invoke-NativeCommand (Get-WindowsToolPath 'Dism.exe') @('/Online','/Cleanup-Image','/RestoreHealth') 'DISM RestoreHealth' -SuccessCodes 0,3010 -OnLine $script:DismFindingCheck)
+    [void](Invoke-NativeCommand (Get-WindowsToolPath 'sfc.exe') @('/scannow') 'SFC scannow' -OutputEncoding Unicode)
+    Write-TaskLog 'Windows-Update-Reparatur abgeschlossen. Öffne die Update-Einstellungen.'
+    try { Start-Process -FilePath 'ms-settings:windowsupdate' } catch { Write-TaskLog ("Update-Einstellungen nicht geöffnet: {0}" -f $_.Exception.Message) }
+}
+
+# ---------------------------------------------------------------------------
+# Datensicherung / Wiederherstellung
+# Ordnerstruktur identisch zu WinLiveStick:
+#   <Ziel>\Datensicherung\<Kunde>_<JJJJ-MM-TT_HHMMSS>\<Profil>\
+#       Desktop, Dokumente, Bilder, Musik, Videos, Downloads, <Name>_Extern,
+#       _Browser_Profile\<Browser>, _Mail_Profile\Thunderbird|Outlook, OneDrive\<Ordnername>
+# Die Wiederherstellung liest zusätzlich das ältere Format...\Benutzer\<Profil>\Browserprofile.
+# ---------------------------------------------------------------------------
+
+$script:BrowserCacheDirs = @('Cache','Code Cache','GPUCache','Service Worker','GrShaderCache','ShaderCache','DawnCache','DawnGraphiteCache','DawnWebGPUCache','cache2','startupCache','Crash Reports','Crashpad')
+
+function Get-BrowserProfileMappings {
+    return @(
+        [pscustomobject]@{ Name='Google Chrome';   Base='Local';   SubPath='Google\Chrome\User Data' },
+        [pscustomobject]@{ Name='Microsoft Edge';  Base='Local';   SubPath='Microsoft\Edge\User Data' },
+        [pscustomobject]@{ Name='Brave';           Base='Local';   SubPath='BraveSoftware\Brave-Browser\User Data' },
+        [pscustomobject]@{ Name='Vivaldi';         Base='Local';   SubPath='Vivaldi\User Data' },
+        [pscustomobject]@{ Name='Mozilla Firefox'; Base='Roaming'; SubPath='Mozilla\Firefox' },
+        [pscustomobject]@{ Name='Opera';           Base='Roaming'; SubPath='Opera Software\Opera Stable' },
+        [pscustomobject]@{ Name='Opera GX';        Base='Roaming'; SubPath='Opera Software\Opera GX Stable' }
+    )
+}
+
+function Invoke-Robocopy {
+    param(
+        [Parameter(Mandatory=$true)][string]$Source,
+        [Parameter(Mandatory=$true)][string]$Destination,
+        [string[]]$FileMasks,
+        [string[]]$ExcludeDirs,
+        [string[]]$ExcludeFiles,
+        [switch]$BackupMode,
+        [switch]$KeepNewer   # /XO: im Ziel neuere Dateien nicht überschreiben (Cloud-Ordner nach Anmeldung)
+    )
+    if (-not (Test-Path -LiteralPath $Source -PathType Container)) { Write-TaskLog "Quelle nicht gefunden: $Source"; return $false }
+    $arguments = @($Source,$Destination)
+    if ($FileMasks -and $FileMasks.Count) { $arguments += $FileMasks } else { $arguments += '*' }
+    $arguments += '/E'
+    # /ZB: Sicherungsmodus bei fehlenden Rechten (Admin), /MT: schneller bei vielen kleinen Dateien.
+    # /ZB setzt das Sicherungsrecht voraus (nur erhöht vorhanden); ohne Adminrechte bricht Robocopy damit sofort mit Code 16 ab.
+    if ($null -eq $script:IsAdministrator) { $script:IsAdministrator = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) }
+    if ($BackupMode -and $script:IsAdministrator) { $arguments += @('/ZB','/MT:8') } elseif ($BackupMode) { $arguments += @('/Z','/MT:8') } else { $arguments += '/Z' }
+    # /NFL /NDL: keine Liste jeder Datei (Protokoll bleibt klein); Fehler werden trotzdem ausgegeben.
+    if ($KeepNewer) { $arguments += '/XO' }
+    $arguments += @('/R:1','/W:2','/XJ','/NP','/NFL','/NDL','/XD','$RECYCLE.BIN','System Volume Information')
+    if ($ExcludeDirs) { $arguments += $ExcludeDirs }
+    $arguments += @('/XF','desktop.ini','thumbs.db')
+    if ($ExcludeFiles) { $arguments += $ExcludeFiles }
+    Write-TaskLog "Kopiere: $Source -> $Destination"
+    $onLine = {
+        param($text)
+        if ($null -ne $script:CopyFailures) {
+            $match = [regex]::Match($text, '(\d+) \(0x[0-9A-Fa-f]{8}\)\s+.*?([A-Za-z]:\\.+?)\s*$')
+            if ($match.Success) { [void]$script:CopyFailures.Add([pscustomobject]@{ Code=$match.Groups[1].Value; Path=$match.Groups[2].Value }) }
+        }
+    }
+    $code = Invoke-NativeCommand (Get-WindowsToolPath 'robocopy.exe') $arguments 'Robocopy' -SuccessCodes (0..7) -OnLine $onLine
+    return ($code -lt 8)
+}
+
+function Save-CopyFailureList {
+    param([Parameter(Mandatory=$true)][string]$TargetFolder,[Parameter(Mandatory=$true)][string]$FileName)
+    if ($null -eq $script:CopyFailures -or -not $script:CopyFailures.Count) { return }
+    $unique = @($script:CopyFailures | Group-Object Path | ForEach-Object { $_.Group[0] })
+    $file = Join-Path $TargetFolder $FileName
+    try {
+        [IO.File]::WriteAllLines($file, [string[]]@($unique | ForEach-Object { '{0} | Fehlercode {1}' -f $_.Path, $_.Code }), [Text.UTF8Encoding]::new($true))
+        Write-TaskLog ("Fehlerliste: {0} Datei(en) nicht kopiert, siehe {1}" -f $unique.Count, $file)
+    } catch { Write-TaskLog ("Fehlerliste konnte nicht geschrieben werden: {0}" -f $_.Exception.Message) }
+    foreach ($group in ($unique | Group-Object Code)) {
+        $hint = switch ($group.Name) { '32' { ' (Datei in Benutzung – Programm schließen)' } '5' { ' (Zugriff verweigert)' } '1920' { ' (Cloud-Platzhalter nicht abrufbar)' } default { '' } }
+        Add-TaskIssue ("{0} Datei(en) mit Robocopy-Fehler {1}{2}." -f $group.Count, $group.Name, $hint)
+    }
+}
+
+function Test-PathInside {
+    param([string]$Path,[string]$Parent)
+    $p = $Path.TrimEnd('\'); $q = $Parent.TrimEnd('\')
+    return ($p -ieq $q -or $p.StartsWith($q + '\', [StringComparison]::OrdinalIgnoreCase))
+}
+
+# Cloud-Speicher direkt im Benutzerordner : nicht mehr komplett sichern, sondern Hinweis
+# "beim Dienst neu anmelden"; nur LOKAL vorhandene Dateien kommen nach <Profil>\Cloud\<Ordnername>.
+$script:CloudFolderPatterns = @(
+    @('OneDrive*','OneDrive'), @('Dropbox*','Dropbox'), @('Google Drive*','Google Drive'), @('GoogleDrive*','Google Drive'), @('My Drive','Google Drive'),
+    @('iCloudDrive','iCloud'), @('iCloud Drive','iCloud'), @('iCloudPhotos','iCloud'), @('iCloud Photos','iCloud'), @('MEGA','MEGA'), @('MEGAsync*','MEGA'),
+    @('Nextcloud*','Nextcloud'), @('ownCloud*','ownCloud'), @('pCloud*','pCloud'), @('Box','Box'), @('Box Sync','Box'), @('HiDrive*','HiDrive'),
+    @('MagentaCLOUD*','MagentaCLOUD'), @('Tresorit*','Tresorit'), @('Creative Cloud Files*','Adobe Creative Cloud'), @('SynologyDrive*','Synology Drive'),
+    @('Proton Drive*','Proton Drive'), @('Seafile*','Seafile'), @('Sync','Sync.com'), @('WEB.DE*','WEB.DE Online-Speicher'), @('GMX*','GMX Cloud')
+)
+# Von Windows angelegte Ordner im Benutzerverzeichnis (werden nicht als "eigene Ordner" gesichert; Standardordner laufen separat).
+$script:ProfileSystemFolders = @('AppData','Application Data','Anwendungsdaten','Contacts','Kontakte','Cookies','Desktop','Documents','Eigene Dateien','My Documents',
+    'Downloads','Favorites','Favoriten','Links','Local Settings','Lokale Einstellungen','Music','Pictures','Videos','NetHood','Netzwerkumgebung','PrintHood',
+    'Druckumgebung','Recent','Zuletzt verwendet','Saved Games','Gespeicherte Spiele','Searches','Suchvorgänge','SendTo','Start Menu','Startmenü','Templates',
+    'Vorlagen','3D Objects','3D-Objekte','IntelGraphicsProfiles','MicrosoftEdgeBackups','Tracing','ansel')
+
+function Get-ProfileCloudFolders {
+    param([Parameter(Mandatory=$true)][string]$ProfilePath)
+    $result = @()
+    foreach ($dir in @(Get-ChildItem -LiteralPath $ProfilePath -Directory -Force -ErrorAction SilentlyContinue)) {
+        if ($dir.Name -like '.*') { continue }
+        foreach ($pattern in $script:CloudFolderPatterns) {
+            if ($dir.Name -like $pattern[0]) { $result += [pscustomobject]@{ Name = $dir.Name; Path = $dir.FullName.TrimEnd('\'); Service = $pattern[1] }; break }
+        }
+    }
+    return $result
+}
+
+function Get-ProfileExtraItems {
+    # Vom Nutzer selbst angelegte Ordner und lose Dateien direkt im Benutzerverzeichnis (C:\Users\<Name>).
+    # Nie: versteckte/System-Einträge, Namen mit "." am Anfang (.cache,.codex …), Verknüpfungen/Junctions, Windows-Ordner, Cloud-Ordner.
+    param([Parameter(Mandatory=$true)][string]$ProfilePath,[string[]]$SkipPaths = @())
+    $folders = @(); $files = @(); $ignored = @()
+    foreach ($entry in @(Get-ChildItem -LiteralPath $ProfilePath -Force -ErrorAction SilentlyContinue)) {
+        $hiddenOrSystem = [bool]($entry.Attributes -band ([IO.FileAttributes]::Hidden -bor [IO.FileAttributes]::System))
+        if ($entry.PSIsContainer) {
+            if ($entry.Name -in $script:ProfileSystemFolders) { continue }
+            if (@($script:CloudFolderPatterns | Where-Object { $entry.Name -like $_[0] }).Count) { continue }
+            if (@($SkipPaths | Where-Object { $_ -and $_.TrimEnd('\') -ieq $entry.FullName.TrimEnd('\') }).Count) { continue }
+            if ($entry.Name -like '.*' -or $hiddenOrSystem -or ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint)) { $ignored += $entry.Name; continue }
+            $folders += $entry
+        } else {
+            if ($entry.Name -like 'ntuser*' -or $entry.Name -like 'UsrClass*' -or $entry.Name -in 'desktop.ini','thumbs.db') { continue }
+            if ($entry.Name -like '.*' -or $hiddenOrSystem) { $ignored += $entry.Name; continue }
+            $files += $entry
+        }
+    }
+    return [pscustomobject]@{ Folders = $folders; Files = $files; Ignored = $ignored }
+}
+
+function Copy-LocalCloudFiles {
+    # Kopiert aus einem Cloud-Ordner nur Dateien, die wirklich auf der Platte liegen. Reine Online-Dateien
+    # (Offline / RecallOnOpen / RecallOnDataAccess) werden übersprungen, damit nichts aus der Cloud heruntergeladen wird.
+    param([Parameter(Mandatory=$true)][string]$Source,[Parameter(Mandatory=$true)][string]$Destination,[string[]]$ExcludeDirs = @())
+    $stats = [pscustomobject]@{ Copied = 0; Bytes = [int64]0; OnlineOnly = 0; Failed = 0 }
+    # Ausschlüsse auf den langen Pfad bringen (8.3-Kurznamen wie ABCDEF~1 würden sonst nicht passen).
+    $exclude = @($ExcludeDirs | Where-Object { $_ } | ForEach-Object { $i = Get-Item -LiteralPath $_ -Force -ErrorAction SilentlyContinue; if ($i) { $i.FullName.TrimEnd('\') } else { $_.TrimEnd('\') } })
+    $stack = New-Object 'System.Collections.Generic.Stack[object]'
+    $stack.Push(@($Source.TrimEnd('\'), $Destination.TrimEnd('\'), 0))
+    while ($stack.Count) {
+        $current = $stack.Pop(); $srcDir = $current[0]; $dstDir = $current[1]; $depth = $current[2]
+        try { $entries = @([IO.DirectoryInfo]::new($srcDir).EnumerateFileSystemInfos()) }
+        catch { $stats.Failed++; [void]$script:CopyFailures.Add([pscustomobject]@{ Code = 'Ordner nicht lesbar'; Path = $srcDir }); continue }
+        foreach ($entry in $entries) {
+            if ($entry.Name -like '.*') { continue }
+            $attr = [int]$entry.Attributes
+            if ($entry -is [IO.DirectoryInfo]) {
+                if (($attr -band 0x2) -and ($attr -band 0x4)) { continue }   # versteckt + System
+                if ($depth -ge 40 -or @($exclude | Where-Object { $_ -ieq $entry.FullName.TrimEnd('\') }).Count) { continue }
+                $stack.Push(@($entry.FullName, (Join-Path $dstDir $entry.Name), ($depth + 1))); continue
+            }
+            if ($entry.Name -in 'desktop.ini','thumbs.db' -or (($attr -band 0x2) -and ($attr -band 0x4))) { continue }
+            if ($attr -band (0x1000 -bor 0x40000 -bor 0x400000)) { $stats.OnlineOnly++; continue }
+            $target = Join-Path $dstDir $entry.Name
+            try {
+                if (-not (Test-Path -LiteralPath $dstDir -PathType Container)) { New-Item -ItemType Directory -Path $dstDir -Force | Out-Null }
+                if (Test-Path -LiteralPath $target -PathType Leaf) { [IO.File]::SetAttributes($target, [IO.FileAttributes]::Normal) }
+                [IO.File]::Copy($entry.FullName, $target, $true)
+                [IO.File]::SetLastWriteTimeUtc($target, $entry.LastWriteTimeUtc)
+                $stats.Copied++; $stats.Bytes += ([IO.FileInfo]$entry).Length
+            } catch { $stats.Failed++; [void]$script:CopyFailures.Add([pscustomobject]@{ Code = 'Kopie'; Path = $entry.FullName }) }
+        }
+    }
+    return $stats
+}
+
+# ---- Liste der installierten Programme (gleiche Funktion in WinLiveStick und System-Service-Kit)
+$script:SubscriptionSoftwarePatterns = @(
+    # Zusatzsoftware, die ungewollt installiert sein oder Probleme machen kann (im Kundenbericht
+    # unter 'Weitere Hinweise'). Gleiche Liste in WinLiveStick und System-Service-Kit. Der ERSTE Treffer zählt:
+    # PUP vor Sicherheit (McAfee WebAdvisor, 'Secure Browser'), Optimierung vor Sicherheit (AVG TuneUp, Avast Cleanup).
+    # PUP: Adware, Browser-Entführer, Toolbars, mitinstallierte Beigaben
+    @('(?i)\b(McAfee WebAdvisor|McAfee Security Scan|Norton Safe Web|Norton Security Scan)\b', 'PUP'),
+    @('(?i)\b(Avast|AVG|Norton|CCleaner|Avira) (Secure |Safe |Private )?Browser\b', 'PUP'),
+    @('(?i)\b(Wave ?Browser|OneLaunch|WebDiscover|Shift Browser|Web Companion|Search ?Baron|Search ?Protect|Snap\.Do|MyPC Backup|Coupon Printer|WildTangent|PC App Store|Pokki)\b', 'PUP'),
+    @('(?i)\b(Ask Toolbar|Yahoo!? Toolbar|Conduit|Babylon|Delta Toolbar|Mindspark|MyWay|Iminent|Wajam|Linkury|Crossrider|Superfish)\b', 'PUP'),
+    @('(?i)\b(RAV Endpoint Protection|RAV Antivirus|RAV VPN|Hola VPN|Hola Better Internet)\b', 'PUP'),
+    @('(?i)(µTorrent|\buTorrent\b|^BitTorrent\b)', 'PUP'),
+    @('(?i)^Chromium$', 'PUP'),
+    # Bloatware : vom Hersteller bzw. von Windows vorinstallierte Beigaben.
+    # Werbe-App = Spiele/Shopping-Werbung (kann weg, jederzeit wieder installierbar); Herstellerbeigabe = Willkommens-/Werbe-
+    # programme der Gerätehersteller (kann weg; Treiber-/Support-Werkzeuge wie Vantage, HP Support Assistant, MyASUS,
+    # SupportAssist bewusst NICHT aufgeführt); Testversion = mit dem Kunden klären (läuft ab bzw. wird zum Abo).
+    @('(?i)\b(Candy Crush|Bubble Witch|Farm Heroes|Royal Match|Hidden City|March of Empires|Disney Magic Kingdoms|Dragon Mania|Booking\.com)\b', 'Werbe-App'),
+    @('(?i)\b(HP JumpStart|HP Documentation|HP Connection Optimizer|HP QuickDrop|Dell Digital Delivery|Dell Customer Connect|Acer Jumpstart|Acer Collection|Acer Portal|Lenovo Now|Lenovo Welcome|ASUS GiftBox)\b', 'Herstellerbeigabe'),
+    @('(?i)\b(CyberLink (Power2Go|PowerDirector|PowerDVD|PhotoDirector|YouCam|Media Suite)|ExpressVPN|Dropbox Promotion|Dropbox 25 GB)\b', 'Testversion'),
+    # Optimierung: "Tuning"-, Cleaner- und Treiber-Update-Programme (meist Abo, oft übertriebene Fehlermeldungen)
+    @('(?i)\b(TuneUp|Avast Cleanup|AVG Cleaner|Norton Utilities|Avast Driver Updater|AVG Driver Updater)\b', 'Optimierung'),
+    @('(?i)\b(Restoro|Fortect|Reimage)\b', 'Optimierung'), @('(?i)\b(Advanced SystemCare|Driver Booster)\b', 'Optimierung'),
+    @('(?i)\b(Driver ?Easy|DriverFix|Driver Support|Driver Updater|DriverMax|Driver Genius|Outbyte)\b', 'Optimierung'),
+    @('(?i)\b(PC Optimizer|PC Cleaner|PC Repair|Total System Care|WinZip System Utilities|SlimCleaner|Advanced PC Cleanup|Smart PC Care|Systweak|Auslogics BoostSpeed|CCleaner|CleanMyPC)\b', 'Optimierung'),
+    # Sicherheit: kostenpflichtige bzw. werbefinanzierte Virenschutz-Suiten (Microsoft Defender genügt in der Regel)
+    @('(?i)\bTotal ?AV\b', 'Sicherheit'), @('(?i)\bMcAfee\b', 'Sicherheit'), @('(?i)^Norton\b', 'Sicherheit'), @('(?i)^AVG\b', 'Sicherheit'),
+    @('(?i)^Avast\b', 'Sicherheit'), @('(?i)\bG ?DATA\b', 'Sicherheit'), @('(?i)\bBullGuard\b', 'Sicherheit'), @('(?i)\bKaspersky\b', 'Sicherheit'),
+    @('(?i)\bBitdefender\b', 'Sicherheit'), @('(?i)^ESET\b', 'Sicherheit'), @('(?i)\bAvira\b', 'Sicherheit'), @('(?i)^Panda (Dome|Free|Security|Antivirus|Internet|Global)', 'Sicherheit'),
+    @('(?i)\bTrend Micro\b', 'Sicherheit'), @('(?i)\bF-Secure\b', 'Sicherheit'), @('(?i)\bWebroot\b', 'Sicherheit'), @('(?i)\bSophos Home\b', 'Sicherheit'),
+    @('(?i)\bScanguard\b', 'Sicherheit'), @('(?i)\bPC Matic\b', 'Sicherheit'), @('(?i)\bShield Antivirus\b', 'Sicherheit'), @('(?i)\b(Segurazo|SAntivirus)\b', 'Sicherheit'),
+    @('(?i)\bByteFence\b', 'Sicherheit'), @('(?i)\bVIPRE\b', 'Sicherheit'), @('(?i)\bSurfshark Antivirus\b', 'Sicherheit'), @('(?i)\bWISO Internet Security\b', 'Sicherheit'),
+    @('(?i)\bAshampoo Anti-?Virus\b', 'Sicherheit'),
+    # Veraltet: keine Sicherheitsupdates mehr
+    @('(?i)\b(Adobe Flash Player|Shockwave Player|Microsoft Silverlight|QuickTime)\b', 'Veraltet')
+)
+
+function Get-SubscriptionSoftware {
+    # Sucht Zusatzsoftware (Abo-Sicherheit, Optimierer, PUP, veraltet) in den Uninstall-Schlüsseln. $Roots = Liste @(RegistryKey-Basis, Pfad).
+    # Online: Standard (HKLM 64/32 Bit + HKU\<Sid>). Liefert Objekte Name, Category (Sicherheit|Optimierung).
+    param([object[]]$Roots, [string]$UserSid)
+    if (-not $Roots) {
+        $Roots = @(,@([Microsoft.Win32.Registry]::LocalMachine, 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall'))
+        $Roots += ,@([Microsoft.Win32.Registry]::LocalMachine, 'SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall')
+        if ($UserSid) { $Roots += ,@([Microsoft.Win32.Registry]::Users, "$UserSid\Software\Microsoft\Windows\CurrentVersion\Uninstall") }
+    }
+    $found = @{}
+    foreach ($root in $Roots) {
+        $key = $null; try { $key = $root[0].OpenSubKey($root[1]) } catch {}
+        if (-not $key) { continue }
+        try {
+            foreach ($name in $key.GetSubKeyNames()) {
+                $k = $null; try { $k = $key.OpenSubKey($name) } catch {}
+                if (-not $k) { continue }
+                try {
+                    $dn = ([string]$k.GetValue('DisplayName')).Trim()
+                    if (-not $dn -or $dn -match '(?i)Microsoft Defender|Windows Defender|Windows-Sicherheit') { continue }
+                    if ([string]$k.GetValue('SystemComponent') -eq '1' -or $k.GetValue('ParentKeyName')) { continue }
+                    foreach ($p in $script:SubscriptionSoftwarePatterns) {
+                        if ($dn -match $p[0]) { if (-not $found.ContainsKey($dn)) { $found[$dn] = [pscustomobject]@{ Name = $dn; Category = $p[1] } }; break }
+                    }
+                } finally { $k.Close() }
+            }
+        } finally { $key.Close() }
+    }
+    return @($found.Values | Sort-Object Category, Name)
+}
+
+# ---- Intel Core 13./14. Generation Desktop: Vmin-Shift-Instabilität (Stick + Kit identisch)
+# Von Intel bestätigt: betroffene Desktop-Prozessoren werden durch zu hohe Spannungen instabil bzw. dauerhaft geschädigt
+# (Abstürze in Spielen, Shader-/Entpackfehler, WHEA 19, Bluescreens). Abhilfe nur per BIOS-Update mit Mikrocode:
+# 0x125 (06/2024), 0x129 (08/2024), 0x12B (09/2024), 0x12F (05/2025, aktuell). Bereits geschädigte CPUs heilt das nicht ->
+# Garantie (Intel hat sie um 2 Jahre verlängert). Nicht betroffen: 12. Generation, Mobilprozessoren, Core Ultra.
+# Erkennung über die CPU-Kennung: Model 183 (0xB7, Raptor-Lake-Chip, auch HX-Mobil) -> mindestens 0x12F (Mobil ausgenommen);
+# Model 191 (0xBF) und 151 (0x97) = Alder-Lake-Chip (12. Gen sowie kleinere 13./14.-Gen-i5 wie 13400/14400) -> nicht betroffen.
+function Get-IntelRaptorLakeInfo {
+    $result = [pscustomobject]@{ Cpu = ''; Model = 0; Revision = $null; RevisionText = 'unbekannt'; Generation = ''; Affected = $false; Mobile = $false; MinRevision = $null; NeedsUpdate = $false }
+    try {
+        $key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('HARDWARE\DESCRIPTION\System\CentralProcessor\0')
+        if (-not $key) { return $result }
+        try {
+            $result.Cpu = ([string]$key.GetValue('ProcessorNameString')).Trim()
+            if ([string]$key.GetValue('VendorIdentifier') -ne 'GenuineIntel') { return $result }
+            if ([string]$key.GetValue('Identifier') -match 'Family 6 Model (\d+)') { $result.Model = [int]$Matches[1] }
+            $bytes = $key.GetValue('Update Revision')
+            if ($bytes -is [byte[]]) {
+                if ($bytes.Length -ge 8) { $result.Revision = [BitConverter]::ToUInt32($bytes, 4) } elseif ($bytes.Length -ge 4) { $result.Revision = [BitConverter]::ToUInt32($bytes, 0) }
+                if ($null -ne $result.Revision) { $result.RevisionText = '0x{0:X}' -f $result.Revision }
+            }
+        } finally { $key.Close() }
+    } catch { return $result }
+    $result.Mobile = ($result.Cpu -match '(?i)\b1[34]\d{3}(H|HX|P|U)\b')
+    switch ($result.Model) {
+        151 { $result.Generation = '12. Generation (Alder Lake)' }
+        154 { $result.Generation = '12. Generation (Alder Lake, mobil)' }
+        183 { $result.Generation = '13./14. Generation (Raptor Lake)'; $result.MinRevision = 0x12F; $result.Affected = -not $result.Mobile }
+        191 { $result.Generation = '13./14. Generation mit Alder-Lake-Chip (z. B. i5-13400/14400 H0) – laut Intel nicht von Vmin Shift betroffen' }
+        186 { $result.Generation = '13./14. Generation (mobil)' }
+    }
+    if ($result.Affected -and $null -ne $result.Revision -and $result.Revision -lt $result.MinRevision) { $result.NeedsUpdate = $true }
+    return $result
+}
+
+function Get-IntelRaptorLakeAdvice {
+    # Technikertext zur Vmin-Shift-Prüfung; '' wenn nichts zu tun.
+    param($Info)
+    if (-not $Info -or -not $Info.Affected) { return '' }
+    $min = '0x{0:X}' -f $Info.MinRevision
+    if ($Info.NeedsUpdate) { return ("Intel-Prozessor {0} gehört zu den von der Instabilität (Vmin Shift) betroffenen 13./14.-Gen-Desktop-CPUs und läuft mit Mikrocode {1} (mindestens {2} nötig): BIOS des Mainboards aktualisieren, danach 'Intel Default Settings' im BIOS. Treten bereits Abstürze/WHEA-Fehler auf, kann die CPU geschädigt sein – das heilt das Update nicht (Intel-Garantie wurde um 2 Jahre verlängert)." -f $Info.Cpu, $Info.RevisionText, $min) }
+    if ($null -eq $Info.Revision) { return ("Intel-Prozessor {0} gehört zu den von der Instabilität (Vmin Shift) betroffenen 13./14.-Gen-Desktop-CPUs; Mikrocode nicht lesbar: BIOS-Version prüfen (Mikrocode mindestens {1})." -f $Info.Cpu, $min) }
+    return ''
+}
+function Get-IntelCpuDamageAdvice {
+    # Verdacht auf eine bereits geschädigte CPU (Vmin Shift): betroffene CPU + Instabilitätszeichen. '' = kein Verdacht.
+    # Eine Schädigung lässt sich per Software nicht sicher nachweisen – nur über Anzeichen und einen Belastungstest mit Fehlererkennung.
+    param($Info, [int]$Whea, [int]$Bluescreens, [int]$CrashApps, [int]$Days = 30)
+    if (-not $Info -or -not $Info.Affected) { return '' }
+    $signs = @()
+    if ($Whea -ge 1) { $signs += ('{0}x WHEA-Hardwarefehler' -f $Whea) }
+    if ($Bluescreens -ge 2) { $signs += ('{0} Abstürze mit Bluescreen' -f $Bluescreens) }
+    if ($CrashApps -ge 3) { $signs += ('Abstürze in {0} verschiedenen Programmen' -f $CrashApps) }
+    if (-not $signs.Count) { return '' }
+    $min = '0x{0:X}' -f $Info.MinRevision
+    if ($Info.NeedsUpdate) { $state = ("Mikrocode {0} ist noch alt: zuerst BIOS aktualisieren (mindestens {1}) und 'Intel Default Settings' setzen, erst danach testen." -f $Info.RevisionText, $min) }
+    elseif ($null -eq $Info.Revision) { $state = ("Mikrocode nicht lesbar: BIOS-Version prüfen (mindestens {0}), danach testen." -f $min) }
+    else { $state = ("Mikrocode {0} enthält das Update bereits – traten die Abstürze auch NACH dem BIOS-Update auf, ist die CPU sehr wahrscheinlich geschädigt." -f $Info.RevisionText) }
+    return ("Verdacht auf geschädigte CPU: {0} (betroffene Intel-13./14.-Gen-Serie) zeigt Instabilitätszeichen ({1}; letzte {2} Tage). {3} Nachweis: Arbeitsspeicher ausschließen (MemTest86), dann Belastungstest MIT Fehlererkennung 30–60 min (y-cruncher, zusätzlich Prime95 Small FFTs; HeavyLoad erkennt keine Rechenfehler). Rechenfehler, neue WHEA-Fehler oder Abstürze = CPU geschädigt -> über Händler/Intel in Garantie geben (um 2 Jahre verlängert); das BIOS-Update heilt sie nicht." -f $Info.Cpu, ($signs -join ', '), $Days, $state)
+}
+# ---- UEFI/ACPI-Firmware (Stick + Kit identisch): Secure-Boot-Zertifikate 2023 und Windows-Schlüssel des Herstellers (MSDM)
+# Die Microsoft-Zertifikate von 2011 (KEK CA 2011, UEFI CA 2011, Windows Production PCA 2011) laufen ab Juni 2026 ab.
+# Geräte starten weiter, bekommen ohne 'Windows UEFI CA 2023' (db) bzw. 'Microsoft Corporation KEK 2K CA 2023' (KEK)
+# aber keine neuen Sicherheitsupdates für den Startvorgang mehr (Start-Manager, Sperrliste dbx).
+# Gelesen wird direkt aus den UEFI-Variablen (online und im PE gleich, braucht Adminrechte); der Schlüssel aus der
+# ACPI-Tabelle MSDM (ab Offset 56, 29 Zeichen) geht auch ohne Adminrechte und wird nur maskiert ausgegeben.
+function Initialize-FirmwareApi {
+    if ('WinLiveFirmware' -as [type]) { return $true }
+    $source = @"
+using System;
+using System.Runtime.InteropServices;
+public static class WinLiveFirmware {
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetFirmwareType(out int type);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern uint GetFirmwareEnvironmentVariableExW(string name, string guid, byte[] buffer, uint size, out uint attributes);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern uint GetSystemFirmwareTable(uint provider, uint id, byte[] buffer, uint size);
+    [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool LookupPrivilegeValueW(string system, string name, out long luid);
+    [StructLayout(LayoutKind.Sequential, Pack = 4)] struct TokenPrivilege { public int Count; public long Luid; public int Attributes; }
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool AdjustTokenPrivileges(IntPtr token, bool disableAll, ref TokenPrivilege state, int length, IntPtr previous, IntPtr returnLength);
+    public static int LastError;
+    public static int FirmwareType() { int t; try { if (GetFirmwareType(out t)) { return t; } } catch { } return 0; }
+    public static bool EnablePrivilege(string name) {
+        IntPtr token;
+        if (!OpenProcessToken(GetCurrentProcess(), 0x28, out token)) { return false; }
+        try {
+            long luid;
+            if (!LookupPrivilegeValueW(null, name, out luid)) { return false; }
+            TokenPrivilege tp = new TokenPrivilege(); tp.Count = 1; tp.Luid = luid; tp.Attributes = 2;
+            if (!AdjustTokenPrivileges(token, false, ref tp, 0, IntPtr.Zero, IntPtr.Zero)) { return false; }
+            return Marshal.GetLastWin32Error() == 0;
+        } finally { CloseHandle(token); }
+    }
+    public static byte[] ReadVariable(string name, string guid) {
+        uint size = 65536; LastError = 0;
+        for (int i = 0; i < 4; i++) {
+            byte[] buffer = new byte[size]; uint attributes;
+            uint read = GetFirmwareEnvironmentVariableExW(name, guid, buffer, size, out attributes);
+            if (read > 0) { byte[] result = new byte[read]; Array.Copy(buffer, result, read); return result; }
+            LastError = Marshal.GetLastWin32Error();
+            if (LastError == 122) { size *= 4; continue; }
+            return null;
+        }
+        return null;
+    }
+    public static byte[] ReadAcpiTable(string signature) {
+        uint id = (uint)(signature[0] | (signature[1] << 8) | (signature[2] << 16) | (signature[3] << 24));
+        uint size = GetSystemFirmwareTable(0x41435049, id, null, 0);
+        if (size == 0) { return null; }
+        byte[] buffer = new byte[size];
+        if (GetSystemFirmwareTable(0x41435049, id, buffer, size) == 0) { return null; }
+        return buffer;
+    }
+}
+"@
+    try { Add-Type -TypeDefinition $source -ErrorAction Stop; return $true } catch { return $false }
+}
+
+function Get-SecureBootCertInfo {
+    # Firmware (UEFI/BIOS), Secure Boot an/aus und ob die Microsoft-Zertifikate 2023 in db/KEK stehen ($null = nicht lesbar).
+    $r = [pscustomobject]@{ Firmware = 'unbekannt'; Readable = $false; Supported = $null; SecureBoot = $null; SetupMode = $null; Db2023 = $null; Kek2023 = $null; DefaultDb2023 = $null; Error = '' }
+    if (-not (Initialize-FirmwareApi)) { $r.Error = 'Firmware-Schnittstelle nicht verfügbar'; return $r }
+    switch ([WinLiveFirmware]::FirmwareType()) { 1 { $r.Firmware = 'BIOS' } 2 { $r.Firmware = 'UEFI' } }
+    if ($r.Firmware -ne 'UEFI') { return $r }
+    [void][WinLiveFirmware]::EnablePrivilege('SeSystemEnvironmentPrivilege')
+    $global = '{8BE4DF61-93CA-11D2-AA0D-00E098032B8C}'; $dbGuid = '{D719B2CB-3D3A-4596-A3BC-DAD00E67656F}'
+    $state = [WinLiveFirmware]::ReadVariable('SecureBoot', $global)
+    if ($null -eq $state) {
+        # 203 = Variable fehlt -> Firmware kann kein Secure Boot; 1314 = Recht fehlt (ohne Adminrechte)
+        if ([WinLiveFirmware]::LastError -eq 203) { $r.Readable = $true; $r.Supported = $false; $r.SecureBoot = $false }
+        else { $r.Error = ('UEFI-Variablen nicht lesbar (Code {0}{1})' -f [WinLiveFirmware]::LastError, $(if ([WinLiveFirmware]::LastError -eq 1314) { ', Adminrechte nötig' } else { '' })) }
+        return $r
+    }
+    $r.Readable = $true; $r.Supported = $true; $r.SecureBoot = ($state.Length -ge 1 -and $state[0] -eq 1)
+    $db = [WinLiveFirmware]::ReadVariable('db', $dbGuid); $kek = [WinLiveFirmware]::ReadVariable('KEK', $global)
+    $setup = [WinLiveFirmware]::ReadVariable('SetupMode', $global); if ($null -ne $setup -and $setup.Length) { $r.SetupMode = ($setup[0] -eq 1) }
+    # Setup-Modus = keine Schlüssel hinterlegt (db/KEK fehlen, Code 203); dbDefault = Werksschlüssel der Firmware (Stand nach 'Werkschlüssel laden')
+    if ($null -ne $db) { $r.Db2023 = [Text.Encoding]::ASCII.GetString($db).Contains('Windows UEFI CA 2023') }
+    $dbDefault = [WinLiveFirmware]::ReadVariable('dbDefault', $global); if ($null -ne $dbDefault) { $r.DefaultDb2023 = [Text.Encoding]::ASCII.GetString($dbDefault).Contains('Windows UEFI CA 2023') }
+    if ($null -ne $kek) { $text = [Text.Encoding]::ASCII.GetString($kek); $r.Kek2023 = ($text.Contains('KEK 2K CA 2023') -or $text.Contains('KEK CA 2023')) }
+    return $r
+}
+
+function Get-SecureBootCertAdvice {
+    # Technikertext, wenn bei eingeschaltetem Secure Boot die Zertifikate 2023 fehlen; sonst ''.
+    param($Info)
+    if (-not $Info -or -not $Info.Readable -or -not $Info.SecureBoot) { return '' }
+    $missing = @()
+    if ($Info.Db2023 -eq $false) { $missing += "'Windows UEFI CA 2023' (db)" }
+    if ($Info.Kek2023 -eq $false) { $missing += "'Microsoft KEK 2K CA 2023' (KEK)" }
+    if (-not $missing.Count) { return '' }
+    return ("Secure-Boot-Zertifikate 2023 fehlen: {0}. Die Microsoft-Zertifikate von 2011 laufen ab Juni 2026 ab – der PC startet weiter, bekommt aber keine neuen Sicherheitsupdates für den Startvorgang mehr. Windows-Updates installieren (Microsoft verteilt die Zertifikate schrittweise), sonst Secure-Boot-Update von Hand anstoßen bzw. BIOS des Herstellers aktualisieren." -f ($missing -join ', '))
+}
+
+function Get-FirmwareProductKey {
+    # Windows-Schlüssel des Herstellers aus der ACPI-Tabelle MSDM (vorinstallierte Geräte ab Windows 8). Nur maskiert.
+    $r = [pscustomobject]@{ Readable = $false; Present = $false; Masked = '' }
+    if (-not (Initialize-FirmwareApi)) { return $r }
+    $table = $null
+    try { $table = [WinLiveFirmware]::ReadAcpiTable('MSDM'); $r.Readable = $true } catch { return $r }
+    if ($null -eq $table -or $table.Length -lt 85) { return $r }
+    $key = [Text.Encoding]::ASCII.GetString($table, 56, 29)
+    if ($key -match '^[A-Z0-9]{5}(-[A-Z0-9]{5}){4}$') { $r.Present = $true; $r.Masked = 'XXXXX-XXXXX-XXXXX-XXXXX-' + $key.Substring(24) }
+    return $r
+}
+# ---- Prüfsummen (Stick + Kit identisch): Pruefsummen.txt entsteht beim Abgleich der Sticks (SHA256 der eigenen Skripte).
+# Erkennt unvollständige/beschädigte Kopien und unbemerkte Änderungen – nicht jemanden, der auch die Liste neu erzeugt.
+function Test-ToolkitIntegrity {
+    param([string]$Root = $PSScriptRoot)
+    $r = [pscustomobject]@{ Present = $false; Created = ''; Changed = @(); Missing = @(); Extra = @() }
+    $list = Join-Path $Root 'Pruefsummen.txt'
+    if (-not (Test-Path -LiteralPath $list -PathType Leaf)) { return $r }
+    $r.Present = $true
+    $expected = @{}
+    foreach ($line in [IO.File]::ReadAllLines($list, [Text.Encoding]::UTF8)) {
+        if ($line -match '^#.*erzeugt\s+(.+)$') { $r.Created = $Matches[1].Trim(); continue }
+        if ($line -match '^([0-9A-Fa-f]{64})\s+(.+)$') { $expected[$Matches[2].Trim()] = $Matches[1].ToUpperInvariant() }
+    }
+    $rootFull = ([IO.Path]::GetFullPath($Root)).TrimEnd('\') + '\'
+    $actual = @{}
+    foreach ($file in @(Get-ChildItem -LiteralPath $Root -Recurse -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.ps1', '.psm1', '.bat', '.cmd', '.vbs' })) {
+        $rel = $file.FullName.Substring($rootFull.Length)
+        if ($rel -match '^(Protokolle|sources)\\') { continue }
+        $actual[$rel] = $file.FullName
+    }
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        foreach ($rel in @($expected.Keys)) {
+            if (-not $actual.ContainsKey($rel)) { $r.Missing += $rel; continue }
+            $hash = ''
+            try { $fs = [IO.File]::OpenRead($actual[$rel]); try { $hash = [BitConverter]::ToString($sha.ComputeHash($fs)).Replace('-', '') } finally { $fs.Dispose() } } catch {}
+            if ($hash -ne $expected[$rel]) { $r.Changed += $rel }
+        }
+    } finally { $sha.Dispose() }
+    foreach ($rel in @($actual.Keys)) { if (-not $expected.ContainsKey($rel)) { $r.Extra += $rel } }
+    return $r
+}
+
+function Confirm-ToolkitIntegrity {
+    # Beim Start: weichen Skripte von Pruefsummen.txt ab, warnen und nur auf ausdrücklichen Wunsch starten. $false = beenden.
+    param([string]$Name)
+    $check = $null
+    try { $check = Test-ToolkitIntegrity } catch { return $true }
+    if (-not $check.Present -or -not ($check.Changed.Count + $check.Missing.Count + $check.Extra.Count)) { return $true }
+    $lines = @()
+    foreach ($x in $check.Changed) { $lines += 'geändert:  ' + $x }
+    foreach ($x in $check.Missing) { $lines += 'fehlt:     ' + $x }
+    foreach ($x in $check.Extra) { $lines += 'zusätzlich: ' + $x }
+    if ($lines.Count -gt 12) { $lines = @($lines[0..11]) + ('… und {0} weitere' -f ($lines.Count - 12)) }
+    $msg = "Die Programmdateien von {0} stimmen nicht mit der Prüfsummenliste{1} überein:`r`n`r`n{2}`r`n`r`nMögliche Ursachen: unvollständige Kopie, defekter Datenträger oder eine nachträgliche, nicht abgeglichene Änderung. Programm neu auf den Stick kopieren bzw. den Stick neu abgleichen.`r`n`r`nTrotzdem starten?" -f $Name, $(if ($check.Created) { ' vom ' + $check.Created } else { '' }), ($lines -join "`r`n")
+    Add-Type -AssemblyName System.Windows.Forms
+    return ([Windows.Forms.MessageBox]::Show($msg, ('{0} – Prüfsummen' -f $Name), 'YesNo', 'Warning', 'Button2') -eq [Windows.Forms.DialogResult]::Yes)
+}
+# ---- Treiber mit bekannten Startproblemen (Stick + Kit identisch)
+# PxHlpa64.sys bis 3.1.16 (Sonic/Roxio/Corel-Brennsoftware, ältere Adobe Photoshop Elements): Windows 11 24H2 bis 26H2 startet
+# mit aktivierter virtualisierungsbasierter Sicherheit (VBS) nach den Updates ab 28.10.2026 nicht mehr (Startlogo hängt,
+# Neustartschleife, automatische Reparatur). Von Microsoft am 02.12.2026 bestätigt. Abhilfe: Treiber umbenennen,
+# danach die Software aktualisieren (ab 3.1.17) oder deinstallieren.
+$script:KnownProblemDrivers = @(
+    [pscustomobject]@{
+        File         = 'PxHlpa64.sys'
+        FixedVersion = [version]'3.1.17'
+        Software     = 'ältere Brennsoftware (Sonic, Roxio, Corel) bzw. ältere Adobe Photoshop Elements'
+        Problem      = 'Windows 11 (24H2 bis 26H2) startet mit aktivierter virtualisierungsbasierter Sicherheit (VBS) nach den Updates ab 28.10.2026 nicht mehr (Startlogo, Neustartschleife, automatische Reparatur) – von Microsoft am 02.12.2026 bestätigt'
+    }
+)
+
+function Get-KnownProblemDrivers {
+    # Liefert vorhandene Treiber aus $script:KnownProblemDrivers, deren Version unter der korrigierten liegt (oder nicht lesbar ist).
+    param([string]$WindowsRoot = ($env:SystemDrive + '\'))
+    $result = @()
+    foreach ($d in $script:KnownProblemDrivers) {
+        $path = Join-Path $WindowsRoot ('Windows\System32\drivers\' + $d.File)
+        $exists = $false
+        try { $exists = [IO.File]::Exists($path) } catch {}
+        if (-not $exists) { continue }
+        $ver = $null; $text = ''
+        try {
+            $vi = [Diagnostics.FileVersionInfo]::GetVersionInfo($path)
+            if ($vi.FileMajorPart -or $vi.FileMinorPart -or $vi.FileBuildPart) { $ver = New-Object Version ([int]$vi.FileMajorPart), ([int]$vi.FileMinorPart), ([int]$vi.FileBuildPart), ([int]$vi.FilePrivatePart) }
+            $text = ([string]$vi.FileVersion).Trim()
+        } catch {}
+        if ($ver -and $ver -ge $d.FixedVersion) { continue }
+        $result += [pscustomobject]@{
+            File = $d.File; Path = $path; FixedVersion = [string]$d.FixedVersion; Software = $d.Software; Problem = $d.Problem
+            Version = $(if ($ver) { [string]$ver } elseif ($text) { $text } else { 'unbekannt' })
+        }
+    }
+    return $result
+}
+
+function Invoke-KnownProblemDriverCheck {
+    # Protokollzeile "HINWEIS Problemtreiber:..." (-> Kundenbericht) und Empfehlung über den übergebenen $recommend-Skriptblock.
+    param([scriptblock]$Recommend)
+    $list = @()
+    try { $list = @(Get-KnownProblemDrivers) } catch { Write-TaskLog ("Prüfung auf bekannte Problemtreiber nicht möglich: {0}" -f $_.Exception.Message); return }
+    if (-not $list.Count) { Write-TaskLog 'Bekannte Problemtreiber (PxHlpa64.sys < 3.1.17): keine gefunden.'; return }
+    foreach ($kd in $list) {
+        Write-TaskLog ("HINWEIS Problemtreiber: {0} Version {1} (behoben ab {2}) – {3}" -f $kd.Path, $kd.Version, $kd.FixedVersion, $kd.Software)
+        if ($Recommend) {
+            $prio = $(if (Test-SafeMode) { 1 } else { 3 })
+            & $Recommend $prio ("Treiber {0} Version {1} (bekanntes Startproblem): {2}. Zugehöriges Programm ({3}) deinstallieren oder so aktualisieren, dass der Treiber mindestens Version {4} hat; startet Windows normal nicht, Treiber umbenennen." -f $kd.File, $kd.Version, $kd.Problem, $kd.Software, $kd.FixedVersion)
+        }
+    }
+}
+
+function Invoke-IntelCpuCheck {
+    # Intel Core 13./14. Gen Desktop (Vmin Shift): Protokollzeile + Empfehlung über den übergebenen $recommend-Skriptblock.
+    param([scriptblock]$Recommend)
+    try {
+        $cpu = Get-IntelRaptorLakeInfo
+        if ($cpu.Generation) { Write-TaskLog ("Prozessor: {0} – {1}, Mikrocode {2}" -f $cpu.Cpu, $cpu.Generation, $cpu.RevisionText) }
+        $advice = Get-IntelRaptorLakeAdvice $cpu
+        if ($cpu.Affected) {
+            # Anzeichen einer bereits geschädigten CPU (30 Tage): WHEA, Bluescreens, Abstürze in verschiedenen Programmen
+            $since = (Get-Date).AddDays(-30)
+            $whea = 0; $bsod = 0; $apps = 0
+            try { $whea = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WHEA-Logger'; StartTime = $since } -MaxEvents 500 -ErrorAction Stop).Count } catch {}
+            try { $bsod = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WER-SystemErrorReporting'; Id = 1001; StartTime = $since } -MaxEvents 200 -ErrorAction Stop).Count } catch {}
+            try { $apps = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Application Error'; Id = 1000; StartTime = $since } -MaxEvents 1000 -ErrorAction Stop | ForEach-Object { if ($_.Properties.Count) { ([string]$_.Properties[0].Value).ToLowerInvariant() } } | Where-Object { $_ } | Select-Object -Unique).Count } catch {}
+            Write-TaskLog ("Intel 13./14. Gen – Instabilitätszeichen (30 Tage): WHEA {0}, Bluescreens {1}, abgestürzte Programme {2} verschiedene" -f $whea, $bsod, $apps)
+            $damage = Get-IntelCpuDamageAdvice -Info $cpu -Whea $whea -Bluescreens $bsod -CrashApps $apps -Days 30
+            if ($damage) {
+                Write-TaskLog ("HINWEIS Intel-Prozessor Verdacht Schaden: {0}, Mikrocode {1} – Instabilitätszeichen vorhanden, Belastungstest mit Fehlererkennung nötig" -f $cpu.Cpu, $cpu.RevisionText)
+                if ($Recommend) { & $Recommend 1 $damage }
+                return
+            }
+        }
+        if ($advice) {
+            Write-TaskLog ("HINWEIS Intel-Prozessor: {0}, Mikrocode {1} – BIOS-Update nötig (Instabilität 13./14. Gen)" -f $cpu.Cpu, $cpu.RevisionText)
+            if ($Recommend) { & $Recommend 2 $advice }
+        } elseif ($cpu.Affected) { Write-TaskLog ("Intel 13./14. Gen: Mikrocode {0} enthält das Stabilitätsupdate (mindestens 0x{1:X})." -f $cpu.RevisionText, $cpu.MinRevision) }
+    } catch {}
+}
+
+function Invoke-SecureBootCheck {
+    # Secure Boot + Zertifikate 2023 (Protokoll, Empfehlung über $Recommend). Liefert die Firmware-Infos (für die Windows-11-Prüfung).
+    param([scriptblock]$Recommend)
+    $sb = $null
+    try { $sb = Get-SecureBootCertInfo } catch { Write-TaskLog ("Secure Boot nicht prüfbar: {0}" -f $_.Exception.Message); return $null }
+    $yn = { param($v) if ($null -eq $v) { 'nicht lesbar' } elseif ($v) { 'ja' } else { 'NEIN' } }
+    if ($sb.Firmware -ne 'UEFI') { Write-TaskLog ("Firmware: {0} (kein UEFI) – Secure Boot nicht möglich." -f $sb.Firmware) }
+    elseif (-not $sb.Readable) { Write-TaskLog ("Firmware: UEFI; Secure Boot: {0}" -f $sb.Error) }
+    elseif ($sb.Supported -eq $false) { Write-TaskLog 'Firmware: UEFI; Secure Boot wird von der Firmware nicht unterstützt.' }
+    else {
+        Write-TaskLog ("Firmware: UEFI; Secure Boot: {0}{1}; Zertifikat 'Windows UEFI CA 2023' (db): {2}; 'KEK 2K CA 2023': {3}; Werkschlüssel der Firmware enthalten CA 2023: {4}" -f $(if ($sb.SecureBoot) { 'ein' } else { 'AUS' }), $(if ($sb.SetupMode) { ' (Setup-Modus, keine Schlüssel hinterlegt)' } else { '' }), (& $yn $sb.Db2023), (& $yn $sb.Kek2023), (& $yn $sb.DefaultDb2023))
+    }
+    try {
+        $svc = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\SecureBoot\Servicing' -ErrorAction Stop
+        $avail = (Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\SecureBoot' -ErrorAction SilentlyContinue).AvailableUpdates
+        if ($svc.UEFICA2023Status) { Write-TaskLog ("Secure-Boot-Update durch Windows: Status {0}{1}{2}" -f $svc.UEFICA2023Status, $(if ($svc.UEFICA2023Error) { ', Fehler ' + $svc.UEFICA2023Error } else { '' }), $(if ($avail) { (', AvailableUpdates 0x{0:X}' -f [int]$avail) } else { '' })) }
+    } catch {}
+    $advice = Get-SecureBootCertAdvice $sb
+    if ($advice) { Write-TaskLog ("HINWEIS Secure Boot: Zertifikate 2023 fehlen ({0})" -f $(if ($sb.Db2023 -eq $false) { 'db' } else { 'KEK' })); if ($Recommend) { & $Recommend 4 $advice } }
+    return $sb
+}
+
+function Invoke-WindowsLicenseCheck {
+    # Aktivierung, Lizenzkanal und Herstellerschlüssel im BIOS (MSDM). Schlüssel nur maskiert.
+    param([scriptblock]$Recommend)
+    $fw = $null; try { $fw = Get-FirmwareProductKey } catch {}
+    $fwText = if (-not $fw -or -not $fw.Readable) { 'nicht lesbar' } elseif ($fw.Present) { 'vorhanden (' + $fw.Masked + ') – eine Neuinstallation derselben Edition aktiviert sich automatisch' } else { 'keiner (Lizenz per Aufkleber, Kauf oder digitale Lizenz/Microsoft-Konto)' }
+    $edition = ''; try { $edition = [string](Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction Stop).EditionID } catch {}
+    $product = $null
+    try { $product = Get-CimInstance -ClassName SoftwareLicensingProduct -Filter "ApplicationID='55c92734-d682-4d71-983e-d6ec3f16059f' AND PartialProductKey IS NOT NULL" -OperationTimeoutSec 60 -ErrorAction Stop | Sort-Object LicenseStatus | Select-Object -First 1 } catch {}
+    if (-not $product) { Write-TaskLog ("Windows-Lizenz: Aktivierungsstatus nicht ermittelbar; Edition {0}; Herstellerschlüssel im BIOS: {1}" -f $edition, $fwText); return }
+    $names = @{ 0 = 'NICHT AKTIVIERT'; 1 = 'aktiviert'; 2 = 'Kulanzzeit (nicht aktiviert)'; 3 = 'Kulanzzeit nach Hardwareänderung'; 4 = 'Kulanzzeit (keine Originalsoftware)'; 5 = 'NICHT AKTIVIERT (Benachrichtigungsmodus)'; 6 = 'verlängerte Kulanzzeit' }
+    $status = [int]$product.LicenseStatus
+    $statusText = if ($names.ContainsKey($status)) { $names[$status] } else { "Status $status" }
+    Write-TaskLog ("Windows-Lizenz: {0}; Edition {1}; Kanal {2}; Schlüssel endet auf {3}; Herstellerschlüssel im BIOS: {4}" -f $statusText, $edition, $product.ProductKeyChannel, $product.PartialProductKey, $fwText)
+    if ([string]$product.ProductKeyChannel -match '(?i)GVLK') {
+        $domain = $false; try { $domain = [bool](Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).PartOfDomain } catch {}
+        if (-not $domain) { Write-TaskLog 'Windows-Lizenz: Volumenlizenz (KMS) auf einem Gerät ohne Firmennetz – bei Privatgeräten ungewöhnlich (mögliches Aktivierungsprogramm), mit dem Kunden klären.' }
+    }
+    if ($status -ne 1 -and $Recommend) { & $Recommend 4 ("Windows ist nicht aktiviert ({0}): Einstellungen > System > Aktivierung prüfen; Herstellerschlüssel im BIOS: {1}." -f $statusText, $(if ($fw -and $fw.Present) { 'vorhanden – passt die Edition (Home/Pro)?' } else { 'keiner' })) }
+}
+
+function Test-Windows11Cpu {
+    # Grobe Namensregel für die Windows-11-Prozessorliste: $true/$false, $null = unklar (Microsoft-Liste prüfen).
+    param([string]$Name)
+    if (-not $Name) { return $null }
+    if ($Name -match '(?i)Core\(TM\) Ultra|Core Ultra|Ryzen AI') { return $true }
+    if ($Name -match '(?i)\bi[3579]-(\d{3,5})') {
+        $n = $Matches[1]
+        if ($n.Length -eq 3) { return $false }
+        $gen = if ($n.StartsWith('1')) { [int]$n.Substring(0, 2) } else { [int]$n.Substring(0, 1) }
+        return ($gen -ge 8)
+    }
+    if ($Name -match '(?i)Ryzen\s+(?:Threadripper\s+)?(?:\d\s+)?(?:PRO\s+)?(\d)\d{3}([A-Z]*)') {
+        $series = [int]$Matches[1]; $suffix = $Matches[2].ToUpperInvariant()
+        if ($series -le 1) { return $false }
+        if ($series -eq 2) { return -not ($suffix -match '^(G|U|H)') }
+        return $true
+    }
+    return $null
+}
+
+function Invoke-Windows11ReadinessCheck {
+    # Nur unter Windows 10: Windows-11-Anforderungen (TPM 2.0, UEFI/Secure Boot, Prozessor, RAM, Datenträger).
+    param([scriptblock]$Recommend, $SecureBoot)
+    $build = 0; try { $build = [int](Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction Stop).CurrentBuildNumber } catch {}
+    if (-not $build -or $build -ge 22000) { return }
+    Write-TaskLog '---- Windows 11: Tauglichkeit (Windows 10 erhält seit 14.10.2025 keine regulären Sicherheitsupdates mehr) ----'
+    $blockers = @(); $fixable = @(); $unknown = @()
+    $tpm = $null
+    try { $t = Get-CimInstance -Namespace 'root\cimv2\Security\MicrosoftTpm' -ClassName Win32_Tpm -ErrorAction Stop | Select-Object -First 1; $tpm = if ($t) { ([string]$t.SpecVersion).Split(',')[0].Trim() } else { '' } } catch {}
+    if ($null -eq $tpm) { $unknown += 'TPM (Adminrechte nötig)' }
+    elseif (-not $tpm) { $fixable += 'kein TPM aktiv (im BIOS Intel PTT bzw. AMD fTPM einschalten)' }
+    elseif ($tpm -notmatch '^2\.0') { $blockers += ('TPM {0} (2.0 nötig)' -f $tpm) }
+    if (-not $SecureBoot -or $SecureBoot.Firmware -eq 'unbekannt') { $unknown += 'Firmwaremodus' }
+    elseif ($SecureBoot.Firmware -eq 'BIOS') { $fixable += 'Start im Legacy-BIOS-Modus (auf UEFI umstellen: mbr2gpt, dann im BIOS UEFI/Secure Boot)' }
+    elseif ($SecureBoot.Supported -eq $false) { $blockers += 'Firmware ohne Secure Boot' }
+    elseif ($SecureBoot.Readable -and -not $SecureBoot.SecureBoot) { Write-TaskLog 'Windows 11: Secure Boot ist aus – für das Upgrade nicht nötig (Gerät muss es nur können), danach einschalten empfohlen.' }
+    $cpuName = ''; try { $cpuName = ([string](Get-ItemProperty -LiteralPath 'HKLM:\HARDWARE\DESCRIPTION\System\CentralProcessor\0' -ErrorAction Stop).ProcessorNameString).Trim() } catch {}
+    $cpuOk = Test-Windows11Cpu $cpuName
+    if ($cpuOk -eq $false) { $blockers += ('Prozessor {0} nicht auf der Windows-11-Liste' -f $cpuName) } elseif ($null -eq $cpuOk) { $unknown += ('Prozessor {0} (Microsoft-Liste prüfen)' -f $cpuName) }
+    $ram = 0; try { $ram = [int64](Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).TotalPhysicalMemory } catch {}
+    if ($ram -and $ram -lt 3.5GB) { $blockers += ('nur {0:N1} GB RAM (4 GB nötig)' -f ($ram / 1GB)) }
+    $diskSize = 0
+    try { $diskSize = [int64](Get-Partition -DriveLetter $env:SystemDrive.TrimEnd(':') -ErrorAction Stop | Get-Disk -ErrorAction Stop).Size } catch { try { $diskSize = [int64](Get-CimInstance Win32_LogicalDisk -Filter ("DeviceID='{0}'" -f $env:SystemDrive) -ErrorAction Stop).Size } catch {} }
+    if ($diskSize -and $diskSize -lt 60GB) { $blockers += ('Systemdatenträger nur {0:N0} GB (64 GB nötig)' -f ($diskSize / 1GB)) }
+    Write-TaskLog ("Windows 11 – TPM: {0}; Firmware: {1}; Prozessor: {2} ({3}); RAM: {4:N1} GB; Systemdatenträger: {5:N0} GB" -f $(if ($null -eq $tpm) { 'nicht lesbar' } elseif ($tpm) { $tpm } else { 'keins' }), $(if ($SecureBoot) { $SecureBoot.Firmware } else { '?' }), $cpuName, $(if ($cpuOk) { 'passt' } elseif ($cpuOk -eq $false) { 'NICHT unterstützt' } else { 'unklar' }), ($ram / 1GB), ($diskSize / 1GB))
+    if (-not $Recommend) { return }
+    $lead = 'Windows 10 ohne Sicherheitsupdates (Support seit 14.10.2025 beendet, Verlängerung für Privatkunden bis Oktober 2026)'
+    if ($blockers.Count) { & $Recommend 3 ("{0} – Gerät erfüllt die Windows-11-Anforderungen nicht: {1}{2}. Mit dem Kunden Ersatz bzw. Aufrüstung besprechen." -f $lead, ($blockers -join '; '), $(if ($fixable.Count) { '; außerdem: ' + ($fixable -join '; ') } else { '' })) }
+    elseif ($fixable.Count) { & $Recommend 3 ("{0} – Windows 11 nach BIOS-Einstellung möglich: {1}{2}. Danach kostenloses Upgrade (vorher Daten sichern)." -f $lead, ($fixable -join '; '), $(if ($unknown.Count) { '; noch offen: ' + ($unknown -join '; ') } else { '' })) }
+    elseif ($unknown.Count) { & $Recommend 3 ("{0} – Windows-11-Tauglichkeit unklar ({1}): PC-Integritätsprüfung von Microsoft ausführen." -f $lead, ($unknown -join '; ')) }
+    else { & $Recommend 3 ("{0} – Gerät ist Windows-11-tauglich: kostenloses Upgrade auf Windows 11 (Einstellungen > Windows Update bzw. Installationsassistent), vorher Daten sichern." -f $lead) }
+}
+
+function Get-BatteryHealth {
+    # Akkuzustand über powercfg /batteryreport (XML), Rückfall WMI (root\wmi). Liefert je Akku Name, Kapazitäten (mWh), Zyklen, Zustand in %.
+    $list = New-Object 'System.Collections.Generic.List[object]'
+    $xmlPath = Join-Path ([IO.Path]::GetTempPath()) ('ssk_akku_{0}.xml' -f [guid]::NewGuid().ToString('N'))
+    try {
+        [void](Get-NativeOutput (Get-WindowsToolPath 'powercfg.exe') @('/batteryreport', '/xml', '/output', $xmlPath))
+        if (Test-Path -LiteralPath $xmlPath -PathType Leaf) {
+            $doc = New-Object Xml.XmlDocument; $doc.Load($xmlPath)
+            foreach ($b in @($doc.GetElementsByTagName('Battery'))) {
+                $get = { param($n) $node = $b.GetElementsByTagName($n) | Select-Object -First 1; if ($node) { [string]$node.InnerText } else { '' } }
+                $design = 0L; $full = 0L; $cycles = -1
+                [void][int64]::TryParse((& $get 'DesignCapacity'), [ref]$design); [void][int64]::TryParse((& $get 'FullChargeCapacity'), [ref]$full); [void][int]::TryParse((& $get 'CycleCount'), [ref]$cycles)
+                if ($design -le 0) { continue }
+                [void]$list.Add([pscustomobject]@{ Name = ((& $get 'Id') + ' ' + (& $get 'Manufacturer')).Trim(); Design = $design; Full = $full; Cycles = $cycles; Health = [int][Math]::Round($full * 100.0 / $design) })
+            }
+        }
+    } catch {} finally { Remove-Item -LiteralPath $xmlPath -Force -ErrorAction SilentlyContinue }
+    if ($list.Count) { return $list.ToArray() }
+    try {
+        $static = @(Get-CimInstance -Namespace 'root\wmi' -ClassName BatteryStaticData -ErrorAction Stop)
+        $fullData = @(Get-CimInstance -Namespace 'root\wmi' -ClassName BatteryFullChargedCapacity -ErrorAction Stop)
+        $cycleData = @(); try { $cycleData = @(Get-CimInstance -Namespace 'root\wmi' -ClassName BatteryCycleCount -ErrorAction Stop) } catch {}
+        for ($i = 0; $i -lt $static.Count; $i++) {
+            $design = [int64]$static[$i].DesignedCapacity; if ($design -le 0 -or $i -ge $fullData.Count) { continue }
+            $full = [int64]$fullData[$i].FullChargedCapacity
+            [void]$list.Add([pscustomobject]@{ Name = ([string]$static[$i].DeviceName).Trim(); Design = $design; Full = $full; Cycles = $(if ($i -lt $cycleData.Count) { [int]$cycleData[$i].CycleCount } else { -1 }); Health = [int][Math]::Round($full * 100.0 / $design) })
+        }
+    } catch {}
+    return $list.ToArray()
+}
+
+function Invoke-BatteryCheck {
+    # Nur bei Geräten mit Akku: Zustand ins Protokoll, Akkubericht (HTML) in den Protokollordner, Empfehlung bei Verschleiß.
+    param([scriptblock]$Recommend)
+    $present = 0; try { $present = @(Get-CimInstance Win32_Battery -ErrorAction Stop).Count } catch {}
+    if (-not $present) { Write-TaskLog 'Akku: keiner (Desktop-PC bzw. nicht erkannt).'; return }
+    $batteries = @(Get-BatteryHealth)
+    if ($script:LogPath) {
+        $html = Join-Path (Split-Path -Parent $script:LogPath) ([IO.Path]::GetFileNameWithoutExtension($script:LogPath) + '_Akkubericht.html')
+        try { [void](Get-NativeOutput (Get-WindowsToolPath 'powercfg.exe') @('/batteryreport', '/output', $html)); if (Test-Path -LiteralPath $html) { Write-TaskLog ('Akkubericht von Windows abgelegt: {0}' -f (Split-Path -Leaf $html)) } } catch {}
+    }
+    if (-not $batteries.Count) { Write-TaskLog 'Akku: vorhanden, Zustand nicht lesbar (Akkubericht ansehen).'; return }
+    foreach ($b in $batteries) {
+        Write-TaskLog ("Akku {0}: {1} % der ursprünglichen Kapazität ({2:N0} von {3:N0} mWh){4}" -f $b.Name, $b.Health, $b.Full, $b.Design, $(if ($b.Cycles -ge 0) { ", $($b.Cycles) Ladezyklen" } else { '' }))
+        if (-not $Recommend) { continue }
+        if ($b.Health -lt 50) { & $Recommend 3 ("Akku stark verschlissen: nur noch {0} % der ursprünglichen Kapazität{1} – Akku tauschen (Akkubericht im Kundenordner)." -f $b.Health, $(if ($b.Cycles -ge 0) { " nach $($b.Cycles) Ladezyklen" } else { '' })) }
+        elseif ($b.Health -lt 70) { & $Recommend 5 ("Akku verschlissen: noch {0} % der ursprünglichen Kapazität{1} – Austausch, wenn die Laufzeit nicht mehr reicht." -f $b.Health, $(if ($b.Cycles -ge 0) { " nach $($b.Cycles) Ladezyklen" } else { '' })) }
+    }
+}
+
+function Get-FolderSizeLimited {
+    # Belegter Platz eines Ordners (ohne Junctions/Verknüpfungen und ohne reine Online-Dateien); hört bei $Deadline auf (Partial).
+    param([string]$Path, [datetime]$Deadline)
+    $total = [int64]0; $partial = $false
+    $onlineMask = [int](0x1000 -bor 0x40000 -bor 0x400000)   # Offline, RecallOnOpen, RecallOnDataAccess
+    $stack = New-Object 'System.Collections.Generic.Stack[IO.DirectoryInfo]'
+    try { $stack.Push([IO.DirectoryInfo]::new($Path)) } catch { return [pscustomobject]@{ Bytes = 0L; Partial = $false } }
+    while ($stack.Count) {
+        if ([datetime]::Now -gt $Deadline) { $partial = $true; break }
+        $dir = $stack.Pop()
+        try {
+            foreach ($item in $dir.EnumerateFileSystemInfos()) {
+                $attr = [int]$item.Attributes
+                if ($item -is [IO.DirectoryInfo]) { if (-not ($attr -band 0x400)) { $stack.Push($item) } }
+                elseif (-not ($attr -band $onlineMask)) { $total += $item.Length }
+            }
+        } catch {}
+    }
+    return [pscustomobject]@{ Bytes = $total; Partial = $partial }
+}
+
+function Invoke-LargestFoldersReport {
+    # Speicherfresser auf dem Systemlaufwerk (Zeitbudget 90 s): Benutzerordner, Programme, eigene Ordner im Laufwerkshauptverzeichnis.
+    # Liefert einen kurzen Text für die Empfehlung.
+    $deadline = [datetime]::Now.AddSeconds(90)
+    $root = $env:SystemDrive + '\'
+    $candidates = New-Object 'System.Collections.Generic.List[string]'
+    try {
+        $user = Get-TaskUser
+        if ($user.ProfilePath -and (Test-Path -LiteralPath $user.ProfilePath)) {
+            foreach ($d in @(Get-ChildItem -LiteralPath $user.ProfilePath -Directory -Force -ErrorAction SilentlyContinue | Where-Object { -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -and $_.Name -ne 'AppData' })) { [void]$candidates.Add($d.FullName) }
+            foreach ($sub in 'AppData\Local', 'AppData\Roaming') { $p = Join-Path $user.ProfilePath $sub; if (Test-Path -LiteralPath $p) { [void]$candidates.Add($p) } }
+        }
+    } catch {}
+    foreach ($d in @(Get-ChildItem -LiteralPath $root -Directory -Force -ErrorAction SilentlyContinue | Where-Object { -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -and $_.Name -notin 'Windows', 'Users', 'Benutzer', '$Recycle.Bin', 'System Volume Information', 'Recovery', 'Config.Msi', '$WinREAgent', 'Documents and Settings' })) { [void]$candidates.Add($d.FullName) }
+    $results = New-Object 'System.Collections.Generic.List[object]'; $anyPartial = $false
+    foreach ($c in $candidates) {
+        if ([datetime]::Now -gt $deadline) { $anyPartial = $true; break }
+        $s = Get-FolderSizeLimited -Path $c -Deadline $deadline
+        if ($s.Partial) { $anyPartial = $true }
+        [void]$results.Add([pscustomobject]@{ Path = $c; Bytes = $s.Bytes; Partial = $s.Partial })
+    }
+    foreach ($file in 'hiberfil.sys', 'pagefile.sys', 'swapfile.sys') { try { $fi = [IO.FileInfo]::new((Join-Path $root $file)); if ($fi.Exists) { [void]$results.Add([pscustomobject]@{ Path = $fi.FullName; Bytes = $fi.Length; Partial = $false }) } } catch {} }
+    $top = @($results | Where-Object { $_.Bytes -ge 1GB } | Sort-Object Bytes -Descending | Select-Object -First 10)
+    Write-TaskLog ('---- Größte Ordner auf {0}{1} ----' -f $env:SystemDrive, $(if ($anyPartial) { ' (Zeitlimit erreicht, Werte teils Mindestgrößen)' } else { '' }))
+    foreach ($r in $top) { Write-TaskLog ('Speicherbelegung: {0} {1:N1} GB{2}' -f $r.Path, ($r.Bytes / 1GB), $(if ($r.Partial) { ' (mindestens)' } else { '' })) }
+    if (-not $top.Count) { Write-TaskLog 'Speicherbelegung: kein einzelner Ordner über 1 GB gefunden.'; return '' }
+    $profileRoot = ''; try { $profileRoot = (Get-TaskUser).ProfilePath.TrimEnd('\') + '\' } catch {}
+    return ('Größte Ordner: ' + (($top | Select-Object -First 4 | ForEach-Object { $label = if ($profileRoot -and $_.Path.StartsWith($profileRoot, [StringComparison]::OrdinalIgnoreCase)) { $_.Path.Substring($profileRoot.Length) } else { $_.Path }; '{0} {1:N0} GB' -f $label, ($_.Bytes / 1GB) }) -join ', '))
+}
+
+function Invoke-SubscriptionSoftwareCheck {
+    # Schreibt je Fund "HINWEIS Zusatzsoftware: <Name> [<Kategorie>]" ins Protokoll (-> Kundenbericht 'Weitere Hinweise') und liefert die Funde.
+    $sid = $null; try { $sid = (Get-TaskUser).Sid } catch {}
+    $list = @()
+    try { $list = @(Get-SubscriptionSoftware -UserSid $sid) } catch { Write-TaskLog ("Prüfung auf Zusatzsoftware nicht möglich: {0}" -f $_.Exception.Message); return @() }
+    # Vorinstallierte Store-Apps (Bloatware): alle Konten bzw. ohne Adminrechte nur das eigene, dazu die für neue Konten bereitgestellten.
+    try {
+        $packages = @()
+        try { $packages = @(Get-AppxPackage -AllUsers -ErrorAction Stop | ForEach-Object { $_.PackageFullName }) } catch { try { $packages = @(Get-AppxPackage -ErrorAction Stop | ForEach-Object { $_.PackageFullName }) } catch {} }
+        try { $packages += @(Get-AppxProvisionedPackage -Online -ErrorAction Stop | ForEach-Object { $_.PackageName }) } catch {}
+        $list = @($list + @(Get-StoreAppBloatware -PackageNames $packages))
+    } catch { Write-TaskLog ("Store-Apps nicht prüfbar: {0}" -f $_.Exception.Message) }
+    if (-not $list.Count) { Write-TaskLog 'Zusatzsoftware (Abo-Virenschutz, Optimierer, PUP, Bloatware/Testversionen, veraltet): keine gefunden.' }
+    foreach ($item in $list) { Write-TaskLog ("HINWEIS Zusatzsoftware: {0} [{1}]" -f $item.Name, $item.Category) }
+    return $list
+}
+
+# Vorinstallierte Store-Apps (stehen nicht in den Uninstall-Schlüsseln): Paketname -> Anzeigename, Kategorie wie oben.
+$script:StoreAppBloatwarePatterns = @(
+    @('(?i)^king\.com\.CandyCrush', 'Candy Crush (Store-App)', 'Werbe-App'),
+    @('(?i)^king\.com\.BubbleWitch', 'Bubble Witch (Store-App)', 'Werbe-App'),
+    @('(?i)^king\.com\.FarmHeroes', 'Farm Heroes (Store-App)', 'Werbe-App'),
+    @('(?i)^king\.com\.', 'King-Spiel (Store-App)', 'Werbe-App'),
+    @('(?i)^(A278AB0D|GAMELOFTSA)\.', 'Gameloft-Spiel (Store-App)', 'Werbe-App'),
+    @('(?i)^Playtika\.', 'Playtika-Spiel (Store-App)', 'Werbe-App'),
+    @('(?i)^PricelinePartnerNetwork\.Booking', 'Booking.com (Store-App)', 'Werbe-App'),
+    @('(?i)^Amazon\.com\.Amazon', 'Amazon Shopping (Store-App)', 'Werbe-App'),
+    @('(?i)^(AD2F1837\.HPJumpStarts|AD2F1837\.HPWelcome)', 'HP JumpStart (Store-App)', 'Herstellerbeigabe'),
+    @('(?i)^(E046963F\.LenovoWelcome|E0469640\.LenovoNow)', 'Lenovo Welcome/Now (Store-App)', 'Herstellerbeigabe'),
+    @('(?i)^(AcerIncorporated\.AcerCollection|AcerIncorporated\.AcerJumpstart|AcerIncorporated\.PlanetNine)', 'Acer-Beigabe (Store-App)', 'Herstellerbeigabe'),
+    @('(?i)^(DellInc\.DellDigitalDelivery|DellInc\.DellCustomerConnect)', 'Dell-Beigabe (Store-App)', 'Herstellerbeigabe'),
+    @('(?i)^ExpressVPN\.', 'ExpressVPN (Store-App)', 'Testversion'),
+    @('(?i)^(DropboxInc\.DropboxOEM|C27EB4BA\.DropboxOEM)', 'Dropbox-Angebot (Store-App)', 'Testversion'),
+    @('(?i)^(CyberLinkCorp\.|CyberLink\.)', 'CyberLink (Store-App)', 'Testversion')
+)
+
+function Get-StoreAppBloatware {
+    # Ordnet Paketnamen (Get-AppxPackage / Ordner in WindowsApps, z. B. king.com.CandyCrushSaga_1.2.3.0_x86__kgqvnymyfvs32) zu.
+    param([string[]]$PackageNames)
+    $found = @{}
+    foreach ($pkg in @($PackageNames | Where-Object { $_ })) {
+        foreach ($p in $script:StoreAppBloatwarePatterns) {
+            if ($pkg -match $p[0]) { if (-not $found.ContainsKey($p[1])) { $found[$p[1]] = [pscustomobject]@{ Name = $p[1]; Category = $p[2] } }; break }
+        }
+    }
+    return @($found.Values | Sort-Object Category, Name)
+}
+
+function Get-SubscriptionRecommendation {
+    # Technikertext (Kit: Empfehlung; Stick: Begründung von 'Zusatzsoftware mit dem Kunden klären').
+    param($List)
+    $labels = [ordered]@{ Sicherheit = 'Abo-Sicherheitssoftware'; Optimierung = 'Optimierer'; PUP = 'unerwünschte Programme (PUP)'; Testversion = 'Testversionen (mit Kunde klären)'; 'Werbe-App' = 'Bloatware/Werbe-Apps (entfernen)'; Herstellerbeigabe = 'Herstellerbeigaben (entfernen; Treiber-/Support-Werkzeug des Herstellers behalten)'; Veraltet = 'veraltet' }
+    $parts = @(foreach ($c in $labels.Keys) { $n = @($List | Where-Object { $_.Category -eq $c } | ForEach-Object { $_.Name }); if ($n.Count) { '{0}: {1}' -f $labels[$c], ($n -join ', ') } })
+    $text = 'Zusatzsoftware mit dem Kunden klären – ' + ($parts -join '; ') + '. Nicht Gewolltes deinstallieren (Herstellertools), danach AdwCleaner; Microsoft Defender prüfen.'
+    return $text
+}
+
+function Get-InstalledProgramsText {
+    # Klassische Desktop-Programme aus den Uninstall-Schlüsseln (64/32 Bit + nur für den Benutzer installiert) als Text.
+    # WindowsRoot leer = laufendes Windows, sonst Offline-Windows (z. B. E:\) – Hives werden kurz geladen (Adminrechte nötig).
+    param([string]$WindowsRoot, [string]$ProfilePath, [string]$UserSid, [string]$ToolName)
+    $ErrorActionPreference = 'Continue'
+    $regExe = Join-Path $env:WINDIR 'System32\reg.exe'
+    $mount = { param($root, $file, $prefix)
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf -ErrorAction SilentlyContinue)) { return $null }
+        $n = '{0}_{1}' -f $prefix, [guid]::NewGuid().ToString('N').Substring(0, 8)
+        $null = & $regExe load "$root\$n" $file 2>&1
+        if ($LASTEXITCODE -ne 0) { return $null }; return $n }
+    $loaded = @(); $entries = @(); $os = ''; $computer = ''
+    try {
+        $machine = [Microsoft.Win32.Registry]::LocalMachine
+        if ($WindowsRoot) {
+            $sw = & $mount 'HKLM' (Join-Path $WindowsRoot 'Windows\System32\config\SOFTWARE') 'PL_SW'
+            if (-not $sw) { return $null }
+            $loaded += ,@('HKLM', $sw); $swPath = $sw
+            $sy = & $mount 'HKLM' (Join-Path $WindowsRoot 'Windows\System32\config\SYSTEM') 'PL_SY'
+            if ($sy) {
+                $loaded += ,@('HKLM', $sy)
+                $sel = $machine.OpenSubKey("$sy\Select"); $cs = 1; if ($sel) { try { $cs = [int]$sel.GetValue('Current', 1) } finally { $sel.Close() } }
+                $cn = $machine.OpenSubKey(('{0}\ControlSet{1:000}\Control\ComputerName\ComputerName' -f $sy, $cs)); if ($cn) { try { $computer = [string]$cn.GetValue('ComputerName') } finally { $cn.Close() } }
+            }
+        } else { $swPath = 'SOFTWARE'; $computer = $env:COMPUTERNAME }
+        $userPath = $null; $usersKey = $null
+        if ($UserSid) { try { $usersKey = [Microsoft.Win32.Registry]::Users.OpenSubKey($UserSid) } catch {} }
+        if ($usersKey) { $usersKey.Close(); $userPath = "$UserSid\Software\Microsoft\Windows\CurrentVersion\Uninstall" }
+        elseif ($ProfilePath) { $u = & $mount 'HKU' (Join-Path $ProfilePath 'NTUSER.DAT') 'PL_U'; if ($u) { $loaded += ,@('HKU', $u); $userPath = "$u\Software\Microsoft\Windows\CurrentVersion\Uninstall" } }
+        $sources = @(@($machine, "$swPath\Microsoft\Windows\CurrentVersion\Uninstall", ''), @($machine, "$swPath\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall", ''))
+        if ($userPath) { $sources += ,@([Microsoft.Win32.Registry]::Users, $userPath, ' (nur für diesen Benutzer)') }
+        foreach ($src in $sources) {
+            $key = $src[0].OpenSubKey($src[1]); if (-not $key) { continue }
+            try {
+                foreach ($name in $key.GetSubKeyNames()) {
+                    $k = $key.OpenSubKey($name); if (-not $k) { continue }
+                    try {
+                        $dn = ([string]$k.GetValue('DisplayName')).Trim()
+                        if (-not $dn -or [string]$k.GetValue('SystemComponent') -eq '1' -or $k.GetValue('ParentKeyName')) { continue }
+                        if ([string]$k.GetValue('ReleaseType') -match 'Update|Hotfix' -or $dn -match '^(Security Update|Update for|Hotfix for|Sicherheitsupdate)') { continue }
+                        $dm = [regex]::Match([string]$k.GetValue('InstallDate'), '^(\d{4})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])$')
+                        $date = if ($dm.Success) { '{0}.{1}.{2}' -f $dm.Groups[3].Value, $dm.Groups[2].Value, $dm.Groups[1].Value } else { '' }
+                        $entries += [pscustomobject]@{ Name = $dn + $src[2]; Version = ([string]$k.GetValue('DisplayVersion')).Trim(); Publisher = ([string]$k.GetValue('Publisher')).Trim(); Date = $date }
+                    } finally { $k.Close() }
+                }
+            } finally { $key.Close() }
+        }
+        $nt = $machine.OpenSubKey("$swPath\Microsoft\Windows NT\CurrentVersion")
+        if ($nt) {
+            try {
+                $os = [string]$nt.GetValue('ProductName'); $build = [string]$nt.GetValue('CurrentBuild')
+                if ([int]("0$build") -ge 22000) { $os = $os -replace 'Windows 10', 'Windows 11' }
+                $os = ('{0} {1} (Build {2})' -f $os, [string]$nt.GetValue('DisplayVersion'), $build).Replace('  ', ' ')
+            } finally { $nt.Close() }
+        }
+    } finally {
+        foreach ($h in $loaded) {
+            for ($i = 0; $i -lt 6; $i++) { [gc]::Collect(); [gc]::WaitForPendingFinalizers(); $null = & $regExe unload "$($h[0])\$($h[1])" 2>&1; if ($LASTEXITCODE -eq 0) { break }; Start-Sleep -Milliseconds 500 }
+        }
+    }
+    $entries = @($entries | Sort-Object Name, Version -Unique)
+    $runtimePattern = 'Visual C\+\+|\.NET (Framework|Runtime|Desktop Runtime)|Redistributable|\bRuntime\b|WebView2|Edge Update|Update Health|Windows SDK|Treiber|Driver|Chipset|Realtek|Intel\(R\)|Intel®|NVIDIA (Grafiktreiber|Graphics Driver|PhysX|HD Audio|FrameView|USBC)|AMD (Chipset|Software)|Vulkan|DirectX|Bonjour|Apple Mobile Device Support|Apple Software Update|Teams Machine-Wide|GameInput|PC Health Check|PC-Integritätsprüfung|Windows-Treiberpaket|Windows Driver Package'
+    $programs = @($entries | Where-Object { $_.Name -notmatch $runtimePattern })
+    $runtime = @($entries | Where-Object { $_.Name -match $runtimePattern })
+    $cut = { param($t, $n) if ($t.Length -gt $n) { $t.Substring(0, $n - 1) + '…' } else { $t } }
+    $format = { param($e) '{0,-58} {1,-20} {2,-30} {3}' -f (& $cut $e.Name 58), (& $cut $e.Version 20), (& $cut $e.Publisher 30), $e.Date }
+    $lines = New-Object 'System.Collections.Generic.List[string]'
+    $lines.Add(('Installierte Programme – alter PC {0}' -f $(if ($computer) { $computer } else { '(Name unbekannt)' })))
+    if ($os) { $lines.Add("Windows: $os") }
+    if ($ProfilePath) { $lines.Add(('Benutzerkonto: {0}' -f (Split-Path -Leaf $ProfilePath))) }
+    $lines.Add(('Erstellt am {0:dd.MM.yyyy HH:mm} mit {1}' -f (Get-Date), $ToolName))
+    $lines.Add('Hinweis: Diese Programme müssen auf dem neuen PC bei Bedarf neu installiert werden. Lizenzschlüssel und Zugangsdaten beim Kunden erfragen.')
+    $lines.Add('')
+    $lines.Add(('PROGRAMME ({0})' -f $programs.Count))
+    $lines.Add(('{0,-58} {1,-20} {2,-30} {3}' -f 'Name', 'Version', 'Hersteller', 'installiert'))
+    $lines.Add(('-' * 122))
+    foreach ($e in $programs) { $lines.Add((& $format $e)) }
+    $lines.Add('')
+    $lines.Add(('LAUFZEITBIBLIOTHEKEN, TREIBER UND HILFSPROGRAMME ({0}) – werden meist automatisch bzw. mit den Programmen installiert' -f $runtime.Count))
+    $lines.Add(('-' * 122))
+    foreach ($e in $runtime) { $lines.Add((& $format $e)) }
+    return ($lines -join "`r`n")
+}
+function Export-CustomerDrivers {
+    # Treiber von Drittherstellern (ohne Windows-eigene) nach <Sicherung>\_Treiber – für eine Neuinstallation auf demselben Gerät,
+    # besonders wenn der Hersteller ältere Treiber nicht mehr anbietet. $WindowsRoot leer = laufendes Windows.
+    param([string]$WindowsRoot, [string]$BackupRoot)
+    $target = Join-Path $BackupRoot '_Treiber'
+    try {
+        New-Item -ItemType Directory -Path $target -Force | Out-Null
+        Write-TaskLog ('>>> Treiber sichern ({0}) nach {1}' -f $(if ($WindowsRoot) { 'Kundenplatte ' + $WindowsRoot } else { 'laufendes Windows' }), $target)
+        $drivers = if ($WindowsRoot) { @(Export-WindowsDriver -Path $WindowsRoot -Destination $target -ErrorAction Stop) } else { @(Export-WindowsDriver -Online -Destination $target -ErrorAction Stop) }
+        $bytes = [int64](Get-ChildItem -LiteralPath $target -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
+        $classes = @($drivers | ForEach-Object { [string]$_.ClassName } | Where-Object { $_ } | Group-Object | Sort-Object Count -Descending | Select-Object -First 6 | ForEach-Object { '{0} {1}' -f $_.Name, $_.Count })
+        Write-TaskLog ('Treiber gesichert: {0} Treiberpakete, {1:N0} MB{2}' -f $drivers.Count, ($bytes / 1MB), $(if ($classes.Count) { ' (' + ($classes -join ', ') + ')' } else { '' }))
+        $readme = "Treiber von Drittherstellern, gesichert am {0:dd.MM.yyyy HH:mm} mit dem System-Service-Kit {1}.`r`n`r`nNur auf DEMSELBEN Gerät nach einer Neuinstallation verwenden – auf anderer Hardware nicht installieren.`r`n`r`nAlle installieren (Eingabeaufforderung als Administrator, im Ordner _Treiber):`r`n    pnputil /add-driver *.inf /subdirs /install`r`n`r`nOder im Geräte-Manager: Gerät > Treiber aktualisieren > Auf meinem Computer suchen > diesen Ordner (mit Unterordnern).`r`n" -f (Get-Date), $script:KitVersion
+        [IO.File]::WriteAllText((Join-Path $target 'LIESMICH.txt'), $readme, (New-Object Text.UTF8Encoding($true)))
+        if (-not $drivers.Count) { Write-TaskLog 'Treiber: keine Treiber von Drittherstellern gefunden (nur Windows-eigene).' }
+    } catch { Add-TaskIssue ('Treiber konnten nicht gesichert werden: {0}' -f $_.Exception.Message) }
+}
+
+function Invoke-BackupUserData {
+    param([string]$SourceRoot,[string]$DestinationRoot,[string]$Customer,[bool]$Profiles,[bool]$OneDrive,[bool]$Drivers)
+    if ([string]::IsNullOrWhiteSpace($SourceRoot) -or -not (Test-Path -LiteralPath $SourceRoot -PathType Container)) { throw 'Quelllaufwerk ist nicht verfügbar.' }
+    if ([string]::IsNullOrWhiteSpace($DestinationRoot) -or -not (Test-Path -LiteralPath $DestinationRoot -PathType Container)) { throw 'Sicherungsziel ist kein vorhandener Ordner.' }
+    $sourceDrive = [IO.Path]::GetPathRoot([IO.Path]::GetFullPath($SourceRoot))
+    $rootPath = [IO.Path]::GetPathRoot([IO.Path]::GetFullPath($DestinationRoot))
+    if ($rootPath.TrimEnd('\') -ieq $sourceDrive.TrimEnd('\')) { throw 'Quelllaufwerk und Sicherungsziel liegen auf demselben Laufwerk. Wähle ein anderes Ziellaufwerk.' }
+    if ($Customer -notmatch '^[\p{L}\p{N}._ -]+$' -or $Customer -match '^\.\.?$') { throw 'Der Kundenname enthält unzulässige Zeichen.' }
+    $usersRoot = Join-Path $SourceRoot 'Users'
+    if (-not (Test-Path -LiteralPath $usersRoot -PathType Container)) { throw "Auf dem Quelllaufwerk wurde kein Benutzerprofilordner gefunden: $usersRoot" }
+    $excludedProfiles = @('Public','Default','Default User','All Users','defaultuser0')
+    $profilesFound = @(Get-ChildItem -LiteralPath $usersRoot -Directory -Force -ErrorAction Stop | Where-Object { $_.Name -notin $excludedProfiles -and -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) })
+    if (-not $profilesFound.Count) { throw "Unter $usersRoot wurden keine Benutzerprofile gefunden." }
+
+    $isRunningSystem = ($sourceDrive.TrimEnd('\') -ieq ([IO.Path]::GetPathRoot($env:WINDIR)).TrimEnd('\'))
+    $windowsRoot = if ($isRunningSystem) { $null } else { $sourceDrive }
+    $sidMap = if ($isRunningSystem) { Get-ProfileSidMap } else { @{} }
+    $backupRoot = Join-Path $DestinationRoot (Join-Path 'Datensicherung' ('{0}_{1}' -f $Customer, (Get-Date -Format 'yyyy-MM-dd_HHmmss')))
+    New-Item -ItemType Directory -Path $backupRoot -Force | Out-Null
+    Write-TaskLog "Quelllaufwerk: $sourceDrive ($(if ($isRunningSystem) { 'laufendes Windows' } else { 'eingebundene Kundenplatte' }))"
+    Write-TaskLog "Sicherungsziel: $backupRoot"
+    Write-TaskLog ("Gefundene Benutzerprofile: {0}" -f (($profilesFound | ForEach-Object Name) -join ', '))
+    $script:CopyFailures = New-Object 'System.Collections.Generic.List[object]'
+    $copyCount = 0
+    $profileExcludeFiles = @('NTUSER.DAT*','ntuser.ini','UsrClass.dat*')
+
+    foreach ($profile in $profilesFound) {
+        Write-TaskLog ">>> Benutzerprofil: $($profile.Name)"
+        $profileBackup = Join-Path $backupRoot $profile.Name
+        New-Item -ItemType Directory -Path $profileBackup -Force | Out-Null
+        $cloudFolders = @(Get-ProfileCloudFolders -ProfilePath $profile.FullName)
+
+        # Verschobene Ordner (z. B. Dokumente auf D:\ oder per OneDrive-Ordnersicherung) vorher ermitteln:
+        # Liegt einer davon IN einem anderen Standardordner (z. B. Musik in Downloads\Music), wird er dort ausgeklammert
+        # und nur einmal als <Name>_Extern gesichert – sonst landet er beim Zurückspielen doppelt (Downloads\Music + Musik).
+        $sid = $sidMap[$profile.FullName.TrimEnd('\').ToLowerInvariant()]
+        $shellFolders = Get-ProfileShellFolderValues -ProfilePath $profile.FullName -Sid $sid
+        $redirected = @()
+        foreach ($item in $script:ShellFolderMap) {
+            if (-not $shellFolders.ContainsKey($item.Name)) { continue }
+            $resolved = Resolve-ProfileFolderPath -RawPath $shellFolders[$item.Name] -ProfilePath $profile.FullName -WindowsRoot $windowsRoot
+            if (-not $resolved) { continue }
+            if ($resolved -ieq (Join-Path $profile.FullName $item.Default).TrimEnd('\') -or $resolved -ieq $profile.FullName.TrimEnd('\')) { continue }
+            $redirected += [pscustomobject]@{ Item = $item; Path = $resolved }
+        }
+
+        foreach ($item in $script:ShellFolderMap) {
+            $source = Join-Path $profile.FullName $item.Default
+            if (Test-Path -LiteralPath $source -PathType Container) {
+                $nested = @($redirected | Where-Object { $_.Item.Name -ne $item.Name -and $_.Path.TrimEnd('\') -ine $source.TrimEnd('\') -and (Test-PathInside -Path $_.Path -Parent $source) } | ForEach-Object { $_.Path })
+                foreach ($n in $nested) { Write-TaskLog "In $($item.Name) liegt ein verschobener Benutzerordner ($n) – er wird nur einmal (als _Extern) gesichert." }
+                [void](Invoke-Robocopy -Source $source -Destination (Join-Path $profileBackup $item.Name) -ExcludeFiles $profileExcludeFiles -ExcludeDirs $nested -BackupMode); $copyCount++
+            } else { Write-TaskLog "Ordner nicht vorhanden: $source" }
+        }
+
+        foreach ($entry in $redirected) {
+            $item = $entry.Item; $resolved = $entry.Path
+            if (-not (Test-Path -LiteralPath $resolved -PathType Container)) { Add-TaskIssue "Verschobener Ordner $($item.Name) von $($profile.Name) nicht erreichbar: $resolved"; continue }
+            Write-TaskLog "Verschobener Ordner $($item.Name): $resolved"
+            $inCloud = @($cloudFolders | Where-Object { Test-PathInside -Path $resolved -Parent $_.Path }) | Select-Object -First 1
+            if ($inCloud) {
+                # z. B. OneDrive-Ordnersicherung: Bilder liegen in OneDrive\Bilder -> als _Extern sichern (kommt beim Zurückspielen
+                # in den normalen Ordner), aber nur lokal vorhandene Dateien.
+                $stats = Copy-LocalCloudFiles -Source $resolved -Destination (Join-Path $profileBackup ($item.Name + '_Extern'))
+                Write-TaskLog ("  liegt im Cloud-Ordner {0}: {1} lokale Datei(en) gesichert, {2} nur online (beim Dienst), {3} Fehler." -f $inCloud.Service, $stats.Copied, $stats.OnlineOnly, $stats.Failed)
+            } else {
+                [void](Invoke-Robocopy -Source $resolved -Destination (Join-Path $profileBackup ($item.Name + '_Extern')) -BackupMode)
+            }
+            $copyCount++
+        }
+
+        # Cloud-Ordner: Hinweis + nur lokal vorhandene Dateien (ohne die schon als _Extern gesicherten Benutzerordner darin).
+        foreach ($cloud in $cloudFolders) {
+            $inner = @($redirected | Where-Object { Test-PathInside -Path $_.Path -Parent $cloud.Path } | ForEach-Object { $_.Path })
+            $cloudDest = Join-Path $profileBackup (Join-Path 'Cloud' $cloud.Name)
+            $stats = Copy-LocalCloudFiles -Source $cloud.Path -Destination $cloudDest -ExcludeDirs $inner
+            if ($stats.Copied) { $copyCount++ } elseif (Test-Path -LiteralPath $cloudDest) { Remove-Item -LiteralPath $cloudDest -Recurse -Force -ErrorAction SilentlyContinue }
+            Write-TaskLog ("HINWEIS Cloud-Speicher: {0} ({1}) bei {2}. Auf dem neuen System beim Dienst wieder anmelden bzw. bei Bedarf manuell sichern. {3}" -f $cloud.Service, $cloud.Path, $profile.Name,
+                $(if ($stats.Copied) { "{0} lokal vorhandene Datei(en) ({1:N2} GB) nach Cloud\{2} gesichert; {3} Datei(en) nur online beim Dienst." -f $stats.Copied, ($stats.Bytes / 1GB), $cloud.Name, $stats.OnlineOnly } else { "Keine lokal vorhandenen Dateien – nichts gesichert ({0} Datei(en) nur online beim Dienst)." -f $stats.OnlineOnly }))
+        }
+
+        # Selbst angelegte Ordner und lose Dateien im Benutzerverzeichnis (nie versteckte, System- oder "."-Einträge).
+        $extra = Get-ProfileExtraItems -ProfilePath $profile.FullName -SkipPaths (@($redirected | ForEach-Object { $_.Path }) + @($cloudFolders | ForEach-Object { $_.Path }))
+        foreach ($dir in $extra.Folders) {
+            Write-TaskLog "Eigener Ordner im Benutzerverzeichnis: $($dir.Name)"
+            [void](Invoke-Robocopy -Source $dir.FullName -Destination (Join-Path $profileBackup (Join-Path '_Weitere_Ordner' $dir.Name)) -BackupMode); $copyCount++
+        }
+        if ($extra.Files.Count) {
+            $looseDest = Join-Path $profileBackup '_Weitere_Dateien'
+            New-Item -ItemType Directory -Path $looseDest -Force | Out-Null
+            foreach ($file in $extra.Files) {
+                try { Copy-Item -LiteralPath $file.FullName -Destination $looseDest -Force -ErrorAction Stop } catch { [void]$script:CopyFailures.Add([pscustomobject]@{ Code = 'Kopie'; Path = $file.FullName }) }
+            }
+            Write-TaskLog ("Lose Dateien im Benutzerverzeichnis: {0} ({1})" -f $extra.Files.Count, (($extra.Files | Select-Object -First 10 | ForEach-Object Name) -join ', ')); $copyCount++
+        }
+        if ($extra.Ignored.Count) { Write-TaskLog ("Nicht gesichert (versteckt, System oder beginnt mit '.'): {0}" -f ($extra.Ignored -join ', ')) }
+        # Liste der installierten Programme auf den gesicherten Desktop (kommt beim Zurückspielen auf den Desktop des neuen Kontos).
+        try {
+            $programList = Get-InstalledProgramsText -WindowsRoot $windowsRoot -ProfilePath $profile.FullName -UserSid $sid -ToolName ('System-Service-Kit ' + $script:KitVersion)
+            if ($programList) {
+                $listDir = Join-Path $profileBackup 'Desktop'; New-Item -ItemType Directory -Path $listDir -Force | Out-Null
+                [IO.File]::WriteAllText((Join-Path $listDir 'Installierte Programme (alter PC).txt'), $programList, (New-Object Text.UTF8Encoding($true)))
+                Write-TaskLog 'Liste der installierten Programme gespeichert: Desktop\Installierte Programme (alter PC).txt'
+            } else { Write-TaskLog 'Liste der installierten Programme: Registry des Kunden-Windows nicht lesbar (Adminrechte?).' }
+        } catch { Write-TaskLog ("WARNUNG: Liste der installierten Programme nicht erstellt: {0}" -f $_.Exception.Message) }
+
+        if ($Profiles) {
+            foreach ($mapping in Get-BrowserProfileMappings) {
+                $source = Join-Path $profile.FullName (Join-Path ('AppData\' + $mapping.Base) $mapping.SubPath)
+                if (Test-Path -LiteralPath $source -PathType Container) {
+                    [void](Invoke-Robocopy -Source $source -Destination (Join-Path $profileBackup (Join-Path '_Browser_Profile' $mapping.Name)) -ExcludeDirs $script:BrowserCacheDirs -BackupMode); $copyCount++
+                }
+            }
+            # Thunderbird komplett (inkl. profiles.ini/installs.ini), damit das Profil nach der Wiederherstellung erkannt wird.
+            $thunderbird = Join-Path $profile.FullName 'AppData\Roaming\Thunderbird'
+            if (Test-Path -LiteralPath $thunderbird -PathType Container) {
+                [void](Invoke-Robocopy -Source $thunderbird -Destination (Join-Path $profileBackup '_Mail_Profile\Thunderbird') -ExcludeDirs $script:BrowserCacheDirs -BackupMode); $copyCount++
+            }
+            # Outlook: nur PST (Archive/Datendateien). OST ist nur der Zwischenspeicher des Postfachs und kommt nach der Anmeldung neu.
+            # PST-Dateien in Dokumente\Outlook-Dateien sind über "Dokumente" schon gesichert.
+            $outlook = Join-Path $profile.FullName 'AppData\Local\Microsoft\Outlook'
+            if (Test-Path -LiteralPath $outlook -PathType Container) {
+                if (@(Get-ChildItem -LiteralPath $outlook -Filter '*.pst' -Recurse -File -Force -ErrorAction SilentlyContinue).Count) {
+                    [void](Invoke-Robocopy -Source $outlook -Destination (Join-Path $profileBackup '_Mail_Profile\Outlook') -FileMasks @('*.pst') -BackupMode); $copyCount++
+                }
+                $ost = @(Get-ChildItem -LiteralPath $outlook -Filter '*.ost' -Recurse -File -Force -ErrorAction SilentlyContinue)
+                if ($ost.Count) { Write-TaskLog ("Outlook: {0} OST-Datei(en) nicht gesichert (Zwischenspeicher des Postfachs, wird nach der Anmeldung neu geladen)." -f $ost.Count) }
+            }
+        }
+    }
+
+    if ($copyCount -eq 0) { Add-TaskIssue 'Es wurden keine bekannten Benutzerordner zum Sichern gefunden.' }
+    if ($Drivers) { Export-CustomerDrivers -WindowsRoot $windowsRoot -BackupRoot $backupRoot }
+    Save-CopyFailureList -TargetFolder $backupRoot -FileName 'Backup_Fehlerliste.txt'
+    try {
+        $files = @(Get-ChildItem -LiteralPath $backupRoot -Recurse -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'Backup_Fehlerliste.txt' })
+        Write-TaskLog ("Gesicherte Datenmenge: {0:N0} Dateien, {1:N2} GB in {2}" -f $files.Count, (($files | Measure-Object Length -Sum).Sum / 1GB), $backupRoot)
+    } catch {}
+    Write-TaskLog 'Datensicherung beendet.'
+}
+
+function Test-IsProfileBackupFolder {
+    param([string]$Path)
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path -PathType Container)) { return $false }
+    $markers = @('Desktop','Dokumente','Bilder','Musik','Videos','Downloads','_Browser_Profile','Browserprofile','_Mail_Profile','OneDrive','Cloud','_Weitere_Ordner','_Weitere_Dateien')
+    foreach ($child in @(Get-ChildItem -LiteralPath $Path -Directory -Force -ErrorAction SilentlyContinue)) {
+        if ($child.Name -in $markers -or $child.Name -like '*_Extern') { return $true }
+    }
+    return $false
+}
+
+function Get-BackupProfileFolders {
+    # Liefert die Profilordner einer Sicherung: WinLiveStick/aktuell (<Sicherung>\<Profil>) und älteres Format (<Sicherung>\Benutzer\<Profil>).
+    param([Parameter(Mandatory=$true)][string]$BackupRoot)
+    # Der Hauptordner zählt nur zusätzlich: Liegen dort lose Ordner wie "Bilder" UND Profilordner (<Konto>\Bilder …),
+    # wurden früher nur die losen Ordner zurückgespielt (31 MB statt ~100 GB).
+    $found = @()
+    if (Test-IsProfileBackupFolder $BackupRoot) { $found += @(Get-Item -LiteralPath $BackupRoot -Force) }
+    foreach ($base in @((Join-Path $BackupRoot 'Benutzer'), $BackupRoot)) {
+        if (Test-Path -LiteralPath $base -PathType Container) {
+            $found += @(Get-ChildItem -LiteralPath $base -Directory -Force -ErrorAction SilentlyContinue | Where-Object { Test-IsProfileBackupFolder $_.FullName })
+        }
+    }
+    return @($found | Sort-Object FullName -Unique)
+}
+
+function Register-ThunderbirdProfiles {
+    # Für Sicherungen, die nur den Profiles-Ordner enthalten (WinLiveStick): profiles.ini anlegen, falls noch keine existiert.
+    param([Parameter(Mandatory=$true)][string]$ThunderbirdRoot,[string[]]$ProfileNames)
+    if (-not $ProfileNames -or -not $ProfileNames.Count) { return }
+    $ini = Join-Path $ThunderbirdRoot 'profiles.ini'
+    if (Test-Path -LiteralPath $ini -PathType Leaf) {
+        Write-TaskLog ("Hinweis: Thunderbird hat bereits eine profiles.ini. Wiederhergestelltes Profil bei Bedarf mit 'thunderbird.exe -P' auswählen: {0}" -f ($ProfileNames -join ', '))
+        return
+    }
+    $default = @($ProfileNames | Where-Object { $_ -like '*.default-release' } | Select-Object -First 1)
+    $default = if ($default.Count) { $default[0] } else { $ProfileNames[0] }
+    $lines = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($line in @('[General]','StartWithLastProfile=1','Version=2','')) { [void]$lines.Add($line) }
+    $index = 0
+    foreach ($name in $ProfileNames) {
+        [void]$lines.Add("[Profile$index]"); [void]$lines.Add('Name=' + ($name -replace '^[^.]+\.', '')); [void]$lines.Add('IsRelative=1'); [void]$lines.Add("Path=Profiles/$name")
+        if ($name -eq $default) { [void]$lines.Add('Default=1') }
+        [void]$lines.Add(''); $index++
+    }
+    [IO.File]::WriteAllLines($ini, [string[]]$lines, $script:Utf8NoBom)
+    Write-TaskLog "Thunderbird: profiles.ini angelegt, Standardprofil $default."
+}
+
+function Resolve-OneDriveRestoreTarget {
+    param([Parameter(Mandatory=$true)][string]$Name,[Parameter(Mandatory=$true)]$User)
+    $direct = Join-Path $User.ProfilePath $Name
+    if ($Name -like 'OneDrive*' -and (Test-Path -LiteralPath $direct -PathType Container)) { return $direct }
+    $candidates = @()
+    if ($Name -match '^(Personal|Consumer|OneDrive)$') { $candidates = @('OneDriveConsumer','OneDrive') }
+    elseif ($Name -match '^(Business|OneDrive - .+)$') { $candidates = @('OneDriveCommercial') }
+    foreach ($variable in $candidates) {
+        $path = $User.OneDrive[$variable]
+        if ($path -and (Test-Path -LiteralPath $path -PathType Container)) { return $path }
+    }
+    return $null
+}
+
+function Get-NestedExternDuplicates {
+    # Ältere Sicherungen (vor WinLiveStick 2.24 / Kit 1.13): Lag ein verschobener Benutzerordner IN einem anderen
+    # Standardordner (z. B. Musik in Downloads\Music), steckt er doppelt in der Sicherung (Downloads\Music UND Musik_Extern).
+    # Erkennung: Unterordner (Tiefe 1-2) eines Standardordners mit genau gleicher Dateianzahl und Bytezahl wie <Name>_Extern.
+    # Rückgabe: Hashtable Standardordner-Name -> Liste @{ Path (voller Pfad in der Sicherung); Relative; Extern }.
+    param([Parameter(Mandatory=$true)][string]$BackupRoot)
+    $result = @{}
+    $externs = @()
+    foreach ($item in $script:ShellFolderMap) {
+        $path = Join-Path $BackupRoot ($item.Name + '_Extern')
+        if (-not (Test-Path -LiteralPath $path -PathType Container)) { continue }
+        $count = 0; $bytes = [int64]0
+        try { foreach ($file in [IO.Directory]::EnumerateFiles($path, '*', [IO.SearchOption]::AllDirectories)) { $count++; try { $bytes += ([IO.FileInfo]::new($file)).Length } catch {} } } catch { continue }
+        if ($count) { $externs += [pscustomobject]@{ Name = $item.Name; Count = $count; Bytes = $bytes } }
+    }
+    if (-not $externs.Count) { return $result }
+    foreach ($item in $script:ShellFolderMap) {
+        $std = (Join-Path $BackupRoot $item.Name).TrimEnd('\')
+        if (-not (Test-Path -LiteralPath $std -PathType Container)) { continue }
+        $agg = @{}
+        try {
+            foreach ($file in [IO.Directory]::EnumerateFiles($std, '*', [IO.SearchOption]::AllDirectories)) {
+                $parts = $file.Substring($std.Length + 1).Split('\')
+                if ($parts.Count -lt 2) { continue }
+                $len = [int64]0; try { $len = ([IO.FileInfo]::new($file)).Length } catch {}
+                for ($depth = 1; $depth -le [Math]::Min(2, $parts.Count - 1); $depth++) {
+                    $key = $parts[0..($depth - 1)] -join '\'
+                    if (-not $agg.ContainsKey($key)) { $agg[$key] = [int64[]]@(0, 0) }
+                    $agg[$key][0]++; $agg[$key][1] += $len
+                }
+            }
+        } catch { Write-TaskLog ("Doppelte Ordner in {0} nicht prüfbar: {1}" -f $std, $_.Exception.Message); continue }
+        foreach ($extern in $externs) {
+            if ($extern.Name -eq $item.Name) { continue }
+            foreach ($key in @($agg.Keys | Sort-Object Length)) {
+                if ($agg[$key][0] -eq $extern.Count -and $agg[$key][1] -eq $extern.Bytes) {
+                    if (-not $result.ContainsKey($item.Name)) { $result[$item.Name] = @() }
+                    # Unterordner eines schon gefundenen Treffers (alle Dateien in einem Unterordner) nicht noch einmal melden.
+                    if (@($result[$item.Name] | Where-Object { $key.StartsWith($_.Relative + '\', [StringComparison]::OrdinalIgnoreCase) }).Count) { continue }
+                    $result[$item.Name] += [pscustomobject]@{ Path = (Join-Path $std $key); Relative = $key; Extern = $extern.Name }
+                }
+            }
+        }
+    }
+    return $result
+}
+
+function Invoke-RestoreUserData {
+    param([string]$BackupRoot,[bool]$Profiles,[bool]$OneDrive)
+    if (-not (Test-Path -LiteralPath $BackupRoot -PathType Container)) { throw 'Der gewählte Sicherungsordner wurde nicht gefunden.' }
+    $user = Get-TaskUser
+    Write-TaskLog "Wiederherstellung aus: $BackupRoot"
+    Write-TaskLog "Zielkonto: $($user.Name) ($($user.ProfilePath))"
+    $shellFolders = Get-ProfileShellFolderValues -ProfilePath $user.ProfilePath -Sid $user.Sid
+    $script:CopyFailures = New-Object 'System.Collections.Generic.List[object]'
+    $restored = 0
+    $duplicates = Get-NestedExternDuplicates -BackupRoot $BackupRoot
+    foreach ($driverDir in @((Join-Path $BackupRoot '_Treiber'), (Join-Path (Split-Path -Parent $BackupRoot.TrimEnd('\')) '_Treiber'))) {
+        if (Test-Path -LiteralPath (Join-Path $driverDir 'LIESMICH.txt')) { Write-TaskLog ("Hinweis: Die Sicherung enthält Treiber ({0}). Nur auf demselben Gerät nach einer Neuinstallation verwenden: pnputil /add-driver *.inf /subdirs /install (siehe LIESMICH.txt)." -f $driverDir); break }
+    }
+
+    foreach ($item in $script:ShellFolderMap) {
+        $target = Join-Path $user.ProfilePath $item.Default
+        if ($shellFolders.ContainsKey($item.Name)) {
+            $resolved = Resolve-ProfileFolderPath -RawPath $shellFolders[$item.Name] -ProfilePath $user.ProfilePath
+            if ($resolved) { $target = $resolved }
+        }
+        foreach ($folderName in @($item.Name, ($item.Name + '_Extern'))) {
+            $source = Join-Path $BackupRoot $folderName
+            if (Test-Path -LiteralPath $source -PathType Container) {
+                $exclude = @()
+                if ($folderName -eq $item.Name -and $duplicates.ContainsKey($item.Name)) {
+                    foreach ($dup in $duplicates[$item.Name]) {
+                        $exclude += $dup.Path
+                        Write-TaskLog ("Doppelt gesichert: {0}\{1} = {2}_Extern – wird nur in den Ordner {2} zurückgespielt, nicht zusätzlich nach {0}." -f $item.Name, $dup.Relative, $dup.Extern)
+                    }
+                }
+                Write-TaskLog "Wiederhergestellt: $folderName -> $target"
+                [void](Invoke-Robocopy -Source $source -Destination $target -ExcludeDirs $exclude); $restored++
+            }
+        }
+    }
+
+    # Selbst angelegte Ordner und lose Dateien zurück ins Benutzerverzeichnis (gleicher Name wie beim Kunden).
+    $extraDirs = Join-Path $BackupRoot '_Weitere_Ordner'
+    if (Test-Path -LiteralPath $extraDirs -PathType Container) {
+        foreach ($dir in @(Get-ChildItem -LiteralPath $extraDirs -Directory -Force -ErrorAction SilentlyContinue)) {
+            $target = Join-Path $user.ProfilePath $dir.Name
+            Write-TaskLog "Wiederhergestellt: eigener Ordner $($dir.Name) -> $target"
+            [void](Invoke-Robocopy -Source $dir.FullName -Destination $target); $restored++
+        }
+    }
+    $extraFiles = Join-Path $BackupRoot '_Weitere_Dateien'
+    if (Test-Path -LiteralPath $extraFiles -PathType Container) {
+        Write-TaskLog "Wiederhergestellt: lose Dateien -> $($user.ProfilePath)"
+        [void](Invoke-Robocopy -Source $extraFiles -Destination $user.ProfilePath); $restored++
+    }
+
+    # Cloud-Ordner (OneDrive, Dropbox …): nur in einen schon eingerichteten Cloud-Ordner, neuere Dateien dort bleiben.
+    $cloudBackup = Join-Path $BackupRoot 'Cloud'
+    if (Test-Path -LiteralPath $cloudBackup -PathType Container) {
+        foreach ($folder in @(Get-ChildItem -LiteralPath $cloudBackup -Directory -Force -ErrorAction SilentlyContinue)) {
+            $target = Join-Path $user.ProfilePath $folder.Name
+            if (-not (Test-Path -LiteralPath $target -PathType Container) -and $folder.Name -like 'OneDrive*') { $target = Resolve-OneDriveRestoreTarget -Name $folder.Name -User $user }
+            if (-not $OneDrive) { Write-TaskLog "HINWEIS Cloud-Speicher: Sicherung enthält lokale Dateien aus '$($folder.Name)' (Ordner Cloud\$($folder.Name)) – nicht zurückgespielt (nicht gewählt)."; continue }
+            if ($target -and (Test-Path -LiteralPath $target -PathType Container)) {
+                Write-TaskLog "Wiederhergestellt: Cloud '$($folder.Name)' -> $target (neuere Dateien im Ziel bleiben erhalten)"
+                [void](Invoke-Robocopy -Source $folder.FullName -Destination $target -KeepNewer); $restored++
+            } else {
+                Add-TaskIssue "Cloud-Ordner '$($folder.Name)' ist auf diesem PC nicht eingerichtet. Dienst einrichten/anmelden und die Wiederherstellung erneut starten (Daten liegen in der Sicherung unter Cloud\$($folder.Name))."
+            }
+        }
+    }
+
+    if ($Profiles) {
+        $localAppData = Join-Path $user.ProfilePath 'AppData\Local'
+        $roamingAppData = Join-Path $user.ProfilePath 'AppData\Roaming'
+        if ($shellFolders.ContainsKey('Local AppData')) { $resolved = Resolve-ProfileFolderPath -RawPath $shellFolders['Local AppData'] -ProfilePath $user.ProfilePath; if ($resolved) { $localAppData = $resolved } }
+        if ($shellFolders.ContainsKey('AppData')) { $resolved = Resolve-ProfileFolderPath -RawPath $shellFolders['AppData'] -ProfilePath $user.ProfilePath; if ($resolved) { $roamingAppData = $resolved } }
+
+        foreach ($mapping in Get-BrowserProfileMappings) {
+            $base = if ($mapping.Base -eq 'Local') { $localAppData } else { $roamingAppData }
+            foreach ($area in @('_Browser_Profile','Browserprofile')) {
+                $source = Join-Path $BackupRoot (Join-Path $area $mapping.Name)
+                if (Test-Path -LiteralPath $source -PathType Container) {
+                    $target = Join-Path $base $mapping.SubPath
+                    Write-TaskLog "Wiederhergestellt: $($mapping.Name) -> $target"
+                    [void](Invoke-Robocopy -Source $source -Destination $target); $restored++
+                    break
+                }
+            }
+        }
+
+        $thunderbirdSource = Join-Path $BackupRoot '_Mail_Profile\Thunderbird'
+        if (Test-Path -LiteralPath $thunderbirdSource -PathType Container) {
+            $thunderbirdTarget = Join-Path $roamingAppData 'Thunderbird'
+            if (Test-Path -LiteralPath (Join-Path $thunderbirdSource 'profiles.ini') -PathType Leaf) {
+                Write-TaskLog "Wiederhergestellt: Thunderbird -> $thunderbirdTarget"
+                [void](Invoke-Robocopy -Source $thunderbirdSource -Destination $thunderbirdTarget); $restored++
+            } else {
+                $profileTarget = Join-Path $thunderbirdTarget 'Profiles'
+                Write-TaskLog "Wiederhergestellt: Thunderbird-Profile -> $profileTarget"
+                [void](Invoke-Robocopy -Source $thunderbirdSource -Destination $profileTarget); $restored++
+                Register-ThunderbirdProfiles -ThunderbirdRoot $thunderbirdTarget -ProfileNames @(Get-ChildItem -LiteralPath $thunderbirdSource -Directory -Force -ErrorAction SilentlyContinue | ForEach-Object Name)
+            }
+        }
+
+        $outlookSource = Join-Path $BackupRoot '_Mail_Profile\Outlook'
+        if (Test-Path -LiteralPath $outlookSource -PathType Container) {
+            $outlookTarget = Join-Path $localAppData 'Microsoft\Outlook'
+            Write-TaskLog "Wiederhergestellt: Outlook-Datendateien -> $outlookTarget"
+            [void](Invoke-Robocopy -Source $outlookSource -Destination $outlookTarget); $restored++
+            Write-TaskLog 'Hinweis: PST-Dateien in Outlook über Datei > Kontoeinstellungen > Datendateien einbinden. OST-Dateien sind nur Zwischenspeicher und werden vom Postfach neu geladen.'
+        }
+        Write-TaskLog 'Hinweis: In Chrome, Edge, Brave, Vivaldi und Opera gespeicherte Passwörter und Anmeldungen sind an das alte Windows-Konto gebunden und nach einer Neuinstallation meist nicht lesbar. Lesezeichen, Verlauf und Erweiterungen bleiben erhalten; Passwörter über die Browser-Synchronisierung oder einen Export übernehmen.'
+    }
+
+    if ($OneDrive) {
+        $oneDriveBackup = Join-Path $BackupRoot 'OneDrive'
+        if (Test-Path -LiteralPath $oneDriveBackup -PathType Container) {
+            foreach ($folder in @(Get-ChildItem -LiteralPath $oneDriveBackup -Directory -Force -ErrorAction SilentlyContinue)) {
+                $target = Resolve-OneDriveRestoreTarget -Name $folder.Name -User $user
+                if ($target) { Write-TaskLog "Wiederhergestellt: OneDrive '$($folder.Name)' -> $target"; [void](Invoke-Robocopy -Source $folder.FullName -Destination $target); $restored++ }
+                else { Add-TaskIssue "Kein passender OneDrive-Ordner für '$($folder.Name)' gefunden. OneDrive zuerst einrichten und die Wiederherstellung erneut starten." }
+            }
+        }
+    }
+
+    if ($restored -eq 0) { Add-TaskIssue 'Im gewählten Ordner wurden keine wiederherstellbaren Daten gefunden.' }
+    Save-CopyFailureList -TargetFolder (Split-Path -Parent $script:LogPath) -FileName ('Wiederherstellung_Fehlerliste_{0}.txt' -f (Get-Date -Format 'yyyyMMdd_HHmmss'))
+    Write-TaskLog 'Wiederherstellung beendet. Robocopy löscht keine zusätzlichen Dateien im Ziel; gleichnamige Dateien können überschrieben worden sein.'
+}
+
+# ---------------------------------------------------------------------------
+# BitLocker
+# ---------------------------------------------------------------------------
+
+function Invoke-DisableBitLocker {
+    $drive = $env:SystemDrive
+    $manageBde = Get-WindowsToolPath 'manage-bde.exe'
+    [void](Invoke-NativeCommand $manageBde @('-status',$drive) "BitLocker-Status $drive" -NoIssue)
+    $volumeStatus = $null
+    try {
+        $volume = Get-BitLockerVolume -MountPoint $drive -ErrorAction Stop
+        $volumeStatus = [string]$volume.VolumeStatus
+        Write-TaskLog ("BitLocker {0}: Status {1}; Schutz {2}; verschlüsselt {3} Prozent" -f $drive, $volume.VolumeStatus, $volume.ProtectionStatus, $volume.EncryptionPercentage)
+    } catch { Write-TaskLog ("BitLocker-Status per PowerShell nicht lesbar: {0}" -f $_.Exception.Message) }
+    if ($volumeStatus -eq 'FullyDecrypted') { Write-TaskLog "Laufwerk $drive ist bereits vollständig entschlüsselt. Es ist nichts zu tun."; return }
+    if ($volumeStatus -eq 'DecryptionInProgress') { Write-TaskLog "Laufwerk $drive wird bereits entschlüsselt. Fortschritt: manage-bde -status $drive"; return }
+    Write-TaskLog 'Wiederherstellungsschlüssel vor der Entschlüsselung (Protokoll vertraulich behandeln):'
+    [void](Invoke-NativeCommand $manageBde @('-protectors','-get',$drive,'-Type','RecoveryPassword') 'BitLocker-Wiederherstellungsschlüssel' -NoIssue)
+    [void](Invoke-NativeCommand $manageBde @('-off',$drive) "BitLocker vollständig entschlüsseln $drive")
+    Write-TaskLog "Windows setzt die vollständige Entschlüsselung im Hintergrund fort. Fortschritt: manage-bde -status $drive"
+}
+
+# ---------------------------------------------------------------------------
+# Abgestimmt mit WinLiveStick (Offline-Toolkit): Funktionen für das laufende Windows
+# und den abgesicherten Modus.
+# ---------------------------------------------------------------------------
+
+function Test-SafeMode {
+    # Windows setzt SAFEBOOT_OPTION (Minimal / Network) für alle Prozesse im abgesicherten Modus.
+    return [bool]$env:SAFEBOOT_OPTION
+}
+
+function Get-NativeOutput {
+    # Führt ein Konsolenprogramm aus und liefert nur die Ausgabezeilen (ohne Protokoll), z. B. für bcdedit.
+    param([Parameter(Mandatory=$true)][string]$FilePath,[string[]]$Arguments=@())
+    $startInfo = [Diagnostics.ProcessStartInfo]::new()
+    $startInfo.FileName = $FilePath; $startInfo.Arguments = Join-ProcessArguments $Arguments
+    $startInfo.UseShellExecute = $false; $startInfo.CreateNoWindow = $true
+    $startInfo.RedirectStandardOutput = $true; $startInfo.RedirectStandardError = $true
+    $startInfo.StandardOutputEncoding = Get-OemEncoding; $startInfo.StandardErrorEncoding = Get-OemEncoding
+    $process = [Diagnostics.Process]::new(); $process.StartInfo = $startInfo
+    try {
+        [void]$process.Start()
+        $stderrTask = $process.StandardError.ReadToEndAsync()
+        $text = $process.StandardOutput.ReadToEnd(); $process.WaitForExit(); [void]$stderrTask.GetAwaiter().GetResult()
+        return @($text -split "`r?`n")
+    } finally { $process.Dispose() }
+}
+
+function Get-VolumeSerial {
+    param([string]$Root)
+    try {
+        $lines = Get-NativeOutput (Join-Path $env:WINDIR 'System32\cmd.exe') @('/c',('vol {0}' -f $Root.TrimEnd('\')))
+        $match = [regex]::Match(($lines -join ' '),'([0-9A-F]{4}-[0-9A-F]{4})')
+        if ($match.Success) { return $match.Groups[1].Value }
+    } catch {}
+    return ''
+}
+
+function Get-RegistryBackupRoot {
+    # Bevorzugt die Datenpartition des WinLiveStick (Ordner WinLive_Sicherungspunkte oder sources\install*.wim), sonst das Systemlaufwerk.
+    foreach ($drive in [IO.DriveInfo]::GetDrives()) {
+        try {
+            if (-not $drive.IsReady -or $drive.DriveType -notin @([IO.DriveType]::Fixed,[IO.DriveType]::Removable)) { continue }
+            $root = $drive.RootDirectory.FullName
+            if ($root.TrimEnd('\') -ieq $env:SystemDrive) { continue }
+            if ((Test-Path -LiteralPath (Join-Path $root 'WinLive_Sicherungspunkte') -PathType Container) -or @(Get-ChildItem -LiteralPath (Join-Path $root 'sources') -Filter 'install*.wim' -File -ErrorAction SilentlyContinue).Count) { return $root }
+        } catch {}
+    }
+    return ($env:SystemDrive + '\')
+}
+
+function New-RegistryBackupPoint {
+    # Registry-Sicherung im Format des WinLiveStick: WinLive_Sicherungspunkte\<Zeit>_<Anlass>\config\<Hive> + info.txt.
+    # Zurückspielen offline mit dem WinLiveStick (Link "Sicherungspunkt zurückspielen"). Rückgabe: Pfad oder $null.
+    param([Parameter(Mandatory=$true)][string]$Reason)
+    # Dem Kunden zugeordnet: im Kundenordner (Berichte-Logs\<Kunde>\<Termin>\Sicherungspunkte); ohne Termin wie früher.
+    $safeReason = ($Reason -replace '[^\p{L}\p{N}-]+','_').Trim('_')
+    $pointBase = if ($VisitDir) { Join-Path $VisitDir 'Sicherungspunkte' } else { Join-Path (Get-RegistryBackupRoot) 'WinLive_Sicherungspunkte' }
+    $destination = Join-Path $pointBase ('{0}_{1}' -f (Get-Date -Format 'yyyyMMdd_HHmmss'), $safeReason)
+    $config = Join-Path $destination 'config'
+    try { New-Item -ItemType Directory -Path $config -Force -ErrorAction Stop | Out-Null }
+    catch { Add-TaskIssue ("Registry-Sicherung: Ordner nicht anlegbar ({0}): {1}" -f $destination, $_.Exception.Message); return $null }
+    Write-TaskLog "Lege Registry-Sicherungspunkt an: $destination"
+    $reg = Get-WindowsToolPath 'reg.exe'
+    $hives = [ordered]@{ SYSTEM='HKLM\SYSTEM'; SOFTWARE='HKLM\SOFTWARE'; SAM='HKLM\SAM'; SECURITY='HKLM\SECURITY'; DEFAULT='HKU\.DEFAULT'; DRIVERS='HKLM\DRIVERS'; COMPONENTS='HKLM\COMPONENTS' }
+    $saved = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($name in $hives.Keys) {
+        $file = Join-Path $config $name
+        $code = Invoke-NativeCommand $reg @('save',$hives[$name],$file,'/y') "Registry sichern: $name" -NoIssue
+        if ($code -ne 0 -and $name -in @('COMPONENTS','DRIVERS')) {
+            # Diese Hives sind nicht immer geladen: vorübergehend laden, sichern, wieder entladen.
+            $temporaryKey = "HKLM\SSK_$name"
+            if ((Invoke-NativeCommand $reg @('load',$temporaryKey,(Join-Path $env:WINDIR "System32\config\$name")) "Hive laden: $name" -NoIssue) -eq 0) {
+                $code = Invoke-NativeCommand $reg @('save',$temporaryKey,$file,'/y') "Registry sichern: $name" -NoIssue
+                [gc]::Collect(); [gc]::WaitForPendingFinalizers()
+                [void](Invoke-NativeCommand $reg @('unload',$temporaryKey) "Hive entladen: $name" -NoIssue)
+            }
+        }
+        if ($code -eq 0 -and (Test-Path -LiteralPath $file -PathType Leaf)) { [void]$saved.Add($name) }
+        elseif ($name -in @('COMPONENTS','DRIVERS')) { Write-TaskLog "Registry-Sicherung: $name ist im laufenden Windows gesperrt und wird nicht gesichert (offline mit dem WinLiveStick möglich)." }
+        else { Write-TaskLog "Registry-Sicherung: $name nicht gesichert." }
+    }
+    if (-not ($saved.Contains('SYSTEM') -and $saved.Contains('SOFTWARE'))) {
+        Add-TaskIssue 'Registry-Sicherung unvollständig: SYSTEM oder SOFTWARE konnte nicht gesichert werden.'
+        return $null
+    }
+    $pending = Join-Path $env:WINDIR 'WinSxS\pending.xml'
+    if (Test-Path -LiteralPath $pending -PathType Leaf) { try { Copy-Item -LiteralPath $pending -Destination (Join-Path $destination 'pending.xml') -Force -ErrorAction Stop } catch {} }
+    $build = ''; $edition = ''
+    try { $cv = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction Stop; $build = '{0}.{1}' -f $cv.CurrentBuildNumber, $cv.UBR; $edition = [string]$cv.EditionID } catch {}
+    $customer = if ($CustomerName) { $CustomerName } else { '' }
+    $info = @(
+        "Erstellt=$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')", "Anlass=$Reason", "Windows=$($env:SystemDrive)\", "Seriennummer=$(Get-VolumeSerial $env:SystemDrive)",
+        "Build=$build", "Edition=$edition", "Kunde=$customer", "Geraet=$($env:COMPUTERNAME)", "Termin=$(if ($VisitDir) { $VisitDir } else { '' })", "Toolkit=System-Service-Kit v$($script:KitVersion) (online)", "Dateien=$($saved -join ',')",
+        "PendingXml=$([bool](Test-Path -LiteralPath (Join-Path $destination 'pending.xml')))", "AbgesicherterModus=$(Test-SafeMode)"
+    )
+    [IO.File]::WriteAllLines((Join-Path $destination 'info.txt'), [string[]]$info, [Text.UTF8Encoding]::new($true))
+    $size = (Get-ChildItem -LiteralPath $config -File | Measure-Object Length -Sum).Sum
+    Write-TaskLog ("Registry-Sicherungspunkt angelegt: {0} ({1} Hives, {2:N0} MB). Zurückspielen offline mit dem WinLiveStick (Sicherungspunkt zurückspielen)." -f $destination, $saved.Count, ($size / 1MB))
+    return $destination
+}
+
+function Read-FileTail {
+    # Liest das Ende einer (evtl. noch geöffneten) Textdatei.
+    param([string]$Path,[int]$MaxBytes = 4MB,[Text.Encoding]$Encoding = [Text.Encoding]::UTF8)
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return @() }
+    $stream = [IO.FileStream]::new($Path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]'ReadWrite,Delete')
+    try {
+        $length = $stream.Length; $start = [Math]::Max([int64]0, $length - $MaxBytes)
+        if ($Encoding -is [Text.UnicodeEncoding] -and ($start % 2)) { $start++ }
+        [void]$stream.Seek($start,[IO.SeekOrigin]::Begin)
+        $buffer = New-Object byte[] ($length - $start); $read = 0
+        while ($read -lt $buffer.Length) { $n = $stream.Read($buffer,$read,$buffer.Length - $read); if ($n -le 0) { break }; $read += $n }
+        $lines = $Encoding.GetString($buffer,0,$read) -split "`r?`n"
+        if ($start -gt 0 -and $lines.Count -gt 1) { $lines = $lines[1..($lines.Count - 1)] }
+        return $lines
+    } finally { $stream.Dispose() }
+}
+
+function Get-BugcheckName {
+    # Schlüssel als Hex-Text (PS 5.1 liest 0xC000021A als negative Int32-Zahl).
+    param([uint32]$Code)
+    $names = @{'A'='IRQL_NOT_LESS_OR_EQUAL';'19'='BAD_POOL_HEADER';'1A'='MEMORY_MANAGEMENT';'1E'='KMODE_EXCEPTION_NOT_HANDLED';'24'='NTFS_FILE_SYSTEM';'3B'='SYSTEM_SERVICE_EXCEPTION';'50'='PAGE_FAULT_IN_NONPAGED_AREA';'6B'='PROCESS1_INITIALIZATION_FAILED';'7A'='KERNEL_DATA_INPAGE_ERROR';'7B'='INACCESSIBLE_BOOT_DEVICE';'7E'='SYSTEM_THREAD_EXCEPTION_NOT_HANDLED';'9F'='DRIVER_POWER_STATE_FAILURE';'C2'='BAD_POOL_CALLER';'C4'='DRIVER_VERIFIER_DETECTED_VIOLATION';'D1'='DRIVER_IRQL_NOT_LESS_OR_EQUAL';'ED'='UNMOUNTABLE_BOOT_VOLUME';'EF'='CRITICAL_PROCESS_DIED';'F4'='CRITICAL_OBJECT_TERMINATION';'101'='CLOCK_WATCHDOG_TIMEOUT';'116'='VIDEO_TDR_FAILURE';'119'='VIDEO_SCHEDULER_INTERNAL_ERROR';'124'='WHEA_UNCORRECTABLE_ERROR';'133'='DPC_WATCHDOG_VIOLATION';'139'='KERNEL_SECURITY_CHECK_FAILURE';'154'='UNEXPECTED_STORE_EXCEPTION';'1000007E'='SYSTEM_THREAD_EXCEPTION_NOT_HANDLED_M';'1000008E'='KERNEL_MODE_EXCEPTION_NOT_HANDLED_M';'C000021A'='STATUS_SYSTEM_PROCESS_TERMINATED'}
+    $key = '{0:X}' -f $Code
+    if ($names.ContainsKey($key)) { return $names[$key] }
+    return ''
+}
+
+function Get-RollupPackages {
+    # Installierte kumulative Updates (RollupFix) mit Installationsdatum, neueste zuerst.
+    $packages = @(Get-WindowsPackage -Online -ErrorAction Stop | Where-Object { $_.PackageName -like 'Package_for_RollupFix~*' -and [string]$_.PackageState -eq 'Installed' })
+    return @($packages | Sort-Object InstallTime -Descending | ForEach-Object {
+        $version = if ($_.PackageName -match '~~([\d.]+)$') { $Matches[1] } else { $_.PackageName }
+        [pscustomobject]@{ PackageName = $_.PackageName; Version = $version; InstallTime = $_.InstallTime }
+    })
+}
+
+function Get-EventDiskTarget {
+    # Ordnet ein Datenträger-/NTFS-Ereignis einem Laufwerk zu. Rückgabe: Kind = System | Intern | Extern | Entfernt | Unbekannt, Label = Text.
+    # Grundlage ist der HEUTIGE Zustand: Datenträgernummern/Buchstaben älterer Ereignisse können sich durch An-/Abstecken verschoben haben.
+    param($Event)
+    if ($null -eq $script:DiskMap) {
+        $script:DiskMap = @{}; $script:LetterMap = @{}; $script:SystemDiskNumber = -1; $script:SystemVolumeDevice = ''
+        try { foreach ($disk in @(Get-Disk -ErrorAction Stop)) { $script:DiskMap[[int]$disk.Number] = $disk } } catch {}
+        try { foreach ($partition in @(Get-Partition -ErrorAction Stop | Where-Object { $_.DriveLetter })) { $script:LetterMap[([string]$partition.DriveLetter).ToUpperInvariant()] = [int]$partition.DiskNumber } } catch {}
+        $systemLetter = $env:SystemDrive.TrimEnd(':').ToUpperInvariant()
+        if ($script:LetterMap.ContainsKey($systemLetter)) { $script:SystemDiskNumber = $script:LetterMap[$systemLetter] }
+        try {
+            if (-not ('SskDosDevice' -as [type])) { Add-Type -TypeDefinition 'using System; using System.Text; using System.Runtime.InteropServices; public static class SskDosDevice { [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] public static extern uint QueryDosDevice(string name, StringBuilder target, int max); }' }
+            $buffer = New-Object Text.StringBuilder 1024
+            if ([SskDosDevice]::QueryDosDevice($env:SystemDrive, $buffer, 1024) -gt 0) { $script:SystemVolumeDevice = $buffer.ToString() }
+        } catch {}
+    }
+    $describe = {
+        param([int]$Number,[string]$Prefix)
+        if ($Number -eq $script:SystemDiskNumber) { return [pscustomobject]@{ Kind = 'System'; Label = "Systemlaufwerk $($env:SystemDrive)" } }
+        if (-not $script:DiskMap.ContainsKey($Number)) { return [pscustomobject]@{ Kind = 'Entfernt'; Label = "$Prefix (heute nicht mehr angeschlossen – vermutlich geprüfte Kunden-/Fremdplatte)" } }
+        $disk = $script:DiskMap[$Number]; $bus = [string]$disk.BusType
+        $letters = @($script:LetterMap.Keys | Where-Object { $script:LetterMap[$_] -eq $Number } | Sort-Object | ForEach-Object { "${_}:" }) -join ', '
+        $name = ('{0}: heute {1} (Datenträger {2}, {3}{4})' -f $Prefix, $disk.FriendlyName, $Number, $bus, $(if ($letters) { ', ' + $letters } else { '' }))
+        if ($bus -in @('USB','SD','1394','File Backed Virtual','Virtual') -or [string]$disk.Path -match '(?i)usbstor') { return [pscustomobject]@{ Kind = 'Extern'; Label = "$name – extern/USB (Zuordnung nach heutigem Stand; Nummern/Buchstaben wechseln beim An-/Abstecken)" } }
+        return [pscustomobject]@{ Kind = 'Intern'; Label = "$name – intern" }
+    }
+    if ([string]$Event.ProviderName -match '(?i)uasp|usbstor') { return [pscustomobject]@{ Kind = 'Extern'; Label = 'USB-Adapter/-Platte' } }
+    $text = ([string]$Event.Message) + ' ' + ((@($Event.Properties) | ForEach-Object { [string]$_.Value }) -join ' ')
+    if ($text -match '(?i)\b(?:Volume|Laufwerk|drive)\s+"?([A-Z]):') {
+        $letter = $Matches[1].ToUpperInvariant()
+        if ("${letter}:" -ieq $env:SystemDrive) { return [pscustomobject]@{ Kind = 'System'; Label = "Systemlaufwerk $($env:SystemDrive)" } }
+        if ($script:LetterMap.ContainsKey($letter)) { return (& $describe $script:LetterMap[$letter] "Laufwerk ${letter}:") }
+        return [pscustomobject]@{ Kind = 'Entfernt'; Label = "Laufwerk ${letter}: (heute nicht vorhanden – vermutlich geprüfte Kunden-/Fremdplatte)" }
+    }
+    if ($text -match '\\Device\\Harddisk(\d+)\\' -or $text -match '(?i)f(?:ü|ue)r den Datentr(?:ä|ae)ger "(\d+)"|for disk (\d+)') {
+        $number = [int]($Matches[1..3] | Where-Object { $_ } | Select-Object -First 1)
+        return (& $describe $number "Datenträger $number")
+    }
+    if ($text -match '(\\Device\\HarddiskVolume\d+)(?!\d)') {
+        if ($script:SystemVolumeDevice -and $Matches[1] -ieq $script:SystemVolumeDevice) { return [pscustomobject]@{ Kind = 'System'; Label = "Systemlaufwerk $($env:SystemDrive)" } }
+        return [pscustomobject]@{ Kind = 'Unbekannt'; Label = ($Matches[1] -replace '^\\Device\\','') }
+    }
+    return [pscustomobject]@{ Kind = 'Unbekannt'; Label = 'nicht zuordenbares Laufwerk' }
+}
+
+function Invoke-StartupAnalysis {
+    # Startprobleme im laufenden bzw. abgesichert gestarteten Windows analysieren (nur lesen).
+    Write-TaskLog 'Startprobleme analysieren gestartet (nur lesend, es wird nichts geändert).'
+    $recommendations = New-Object 'System.Collections.Generic.List[object]'
+    $recommend = { param([int]$Priority,[string]$Text) [void]$recommendations.Add([pscustomobject]@{ Priority = $Priority; Text = $Text }) }
+    $finding = { param([string]$Text) Write-TaskLog "BEFUND: $Text" }
+    $windowsRoot = $env:SystemDrive + '\'
+
+    # ---- Startmodus und Startkonfiguration
+    if (Test-SafeMode) { & $finding ("Windows läuft im abgesicherten Modus ({0})." -f $env:SAFEBOOT_OPTION) }
+    try {
+        $bcd = @(Get-NativeOutput (Get-WindowsToolPath 'bcdedit.exe') @('/enum','{current}'))
+        $safeboot = $bcd | Where-Object { $_ -match '^\s*safeboot\s+(\S+)' } | Select-Object -First 1
+        if ($safeboot) {
+            & $finding ("Der abgesicherte Modus ist in der Startkonfiguration dauerhaft eingestellt ({0}) – Windows startet so bei jedem Neustart abgesichert." -f ($safeboot.Trim() -replace '\s+',' '))
+            & $recommend 1 "Abgesicherten Modus beenden (Aufgabe 'Abgesicherten Modus beenden'), danach normal neu starten und prüfen."
+        }
+        if ($bcd | Where-Object { $_ -match '^\s*bootlog\s+(Yes|Ja)' }) {
+            & $finding 'Startprotokollierung ist eingeschaltet (Windows\ntbtlog.txt).'
+            if (Test-SafeMode) { & $finding 'Startprotokollierung bis zur Lösung des Startproblems eingeschaltet lassen – das Protokoll des nächsten Fehlstarts zeigt den zuletzt geladenen Treiber.' }
+            else { & $recommend 6 "Startprotokollierung ist noch eingeschaltet: Wird sie nicht mehr gebraucht, ausschalten (Aufgabe 'Abgesicherten Modus beenden' -> 'Nein' bzw. Eingabeaufforderung als Administrator: bcdedit /deletevalue {current} bootlog)." }
+        }
+    } catch { Write-TaskLog ("Startkonfiguration nicht lesbar: {0}" -f $_.Exception.Message) }
+    try {
+        $os = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
+        & $finding ("Windows {0}, Build {1}; letzter Start {2:dd.MM.yyyy HH:mm}" -f $os.Caption, $os.BuildNumber, $os.LastBootUpTime)
+        $freeGb = [Math]::Round(([IO.DriveInfo]::new($windowsRoot)).AvailableFreeSpace / 1GB, 1)
+        & $finding ("Freier Speicher auf {0}: {1} GB" -f $env:SystemDrive, $freeGb)
+        if ($freeGb -lt 10) { & $recommend 2 ("Nur {0} GB frei auf {1}: Updates scheitern so häufig. Speicher freigeben (Temp bereinigen, Daten auslagern)." -f $freeGb, $env:SystemDrive) }
+    } catch {}
+
+    # ---- Windows-Startreparatur (SrtTrail)
+    $srtPath = Join-Path $env:WINDIR 'System32\LogFiles\Srt\SrtTrail.txt'
+    $faultyLcu = $false; $srtTime = $null; $lastGoodBoot = $null; $srtStale = $false
+    if (Test-Path -LiteralPath $srtPath -PathType Leaf) {
+        $srtTime = (Get-Item -LiteralPath $srtPath -Force).LastWriteTime
+        $lines = @(Read-FileTail -Path $srtPath -MaxBytes 2MB -Encoding ([Text.Encoding]::Unicode) | ForEach-Object { ([string]$_) -replace '[\u200E\u200F]','' })
+        $lastBoot = ($lines | Where-Object { $_ -match '^\s*(Zeitpunkt des letzten erfolgreichen Starts|Last successful boot time)\s*:' } | Select-Object -First 1) -replace '^[^:]+:\s*',''
+        $attempts = ($lines | Where-Object { $_ -match '^\s*(Anzahl von Reparaturversuchen|Number of repair attempts)\s*:' } | Select-Object -First 1) -replace '^[^:]+:\s*',''
+        $bootMatch = [regex]::Match([string]$lastBoot,'(\d{1,2})\.(\d{1,2})\.(\d{4})\s+(\d{1,2}):(\d{2}):(\d{2})')
+        if ($bootMatch.Success) { try { $lastGoodBoot = [datetime]::new([int]$bootMatch.Groups[3].Value,[int]$bootMatch.Groups[2].Value,[int]$bootMatch.Groups[1].Value,[int]$bootMatch.Groups[4].Value,[int]$bootMatch.Groups[5].Value,[int]$bootMatch.Groups[6].Value,[DateTimeKind]::Utc).ToLocalTime() } catch {} }
+        $causes = New-Object 'System.Collections.Generic.List[string]'
+        for ($i = 0; $i -lt $lines.Count; $i++) {
+            if ($lines[$i] -match '^\s*(Gefundene Fehlerursache|Root cause found)\s*:') {
+                for ($j = $i + 1; $j -lt [Math]::Min($i + 4, $lines.Count); $j++) { $cause = $lines[$j].Trim(); if ($cause -and $cause -notmatch '^-+$') { if (-not $causes.Contains($cause)) { [void]$causes.Add($cause) }; break } }
+            }
+        }
+        $binary = Join-Path $env:WINDIR 'System32\LogFiles\Srt\SrtTrail.log'
+        if (Test-Path -LiteralPath $binary -PathType Leaf) { try { $faultyLcu = ([Text.Encoding]::Unicode.GetString([IO.File]::ReadAllBytes($binary)) -match 'FaultyLCUInstalled') } catch {} }
+        & $finding ("Windows-Startreparatur: {0} Versuch(e), letzter erfolgreicher Start {1}, zuletzt gelaufen {2:dd.MM.yyyy HH:mm}; Ursache: {3}{4}" -f $attempts, $lastBoot, $srtTime, $(if ($causes.Count) { $causes -join ' | ' } else { 'keine' }), $(if ($faultyLcu) { ' [fehlerhaftes kumulatives Update]' } else { '' }))
+    } else { & $finding 'Kein Protokoll der Windows-Startreparatur vorhanden.' }
+    # Läuft Windows gerade NORMAL und wurde nach dem SrtTrail-Eintrag gestartet, ist dessen Befund überholt.
+    if ($srtTime -and -not (Test-SafeMode)) {
+        try { $bootTime = (Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime; if ($bootTime -gt $srtTime) { $srtStale = $true; $faultyLcu = $false; & $finding ("Das Startreparatur-Protokoll ist überholt: Windows ist danach normal gestartet ({0:dd.MM.yyyy HH:mm}). Dessen Ursache wird nicht mehr gewertet." -f $bootTime) } } catch {}
+    }
+
+    # ---- Ausstehende Update-Vorgänge
+    $pendingReasons = New-Object 'System.Collections.Generic.List[string]'
+    $cbsKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing'
+    if (Test-Path -LiteralPath (Join-Path $env:WINDIR 'WinSxS\pending.xml')) { [void]$pendingReasons.Add('pending.xml') }
+    if (Test-Path -LiteralPath "$cbsKey\RebootPending") { [void]$pendingReasons.Add('RebootPending') }
+    if (Test-Path -LiteralPath "$cbsKey\PackagesPending") { [void]$pendingReasons.Add('PackagesPending') }
+    if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') { [void]$pendingReasons.Add('Windows Update: Neustart erforderlich') }
+    try { $state = (Get-ItemProperty -LiteralPath $cbsKey -ErrorAction Stop).ExecuteState; if ($null -ne $state) { $u = [BitConverter]::ToUInt32([BitConverter]::GetBytes([int]$state),0); if ($u -ne [uint32]::MaxValue) { [void]$pendingReasons.Add(('ExecuteState 0x{0:X8}' -f $u)) } } } catch {}
+    if ($pendingReasons.Count) {
+        & $finding ('Ausstehende Update-Vorgänge: ' + ($pendingReasons -join ', '))
+        & $recommend 2 "Ausstehende Update-Vorgänge: PC normal neu starten und Windows die Vorgänge abschließen lassen (nicht ausschalten). Hängt der Start dabei oder erscheint eine Schleife 'Änderungen werden rückgängig gemacht': mit dem WinLiveStick 'Offline-Windows reparieren' (bietet das Zurücknehmen an)."
+    } else { & $finding 'Keine ausstehenden Update-Vorgänge.' }
+
+    # ---- CBS.log (Update-Installationen der letzten Zeit)
+    $cbsLatest = $null; $newerRemoved = $null
+    try {
+        foreach ($line in @(Read-FileTail -Path (Join-Path $env:WINDIR 'Logs\CBS\CBS.log') -MaxBytes 6MB)) {
+            if ($line -match '^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}),.*Reporting package change completion for package: Package_for_RollupFix~[^~]*~[^~]*~~([\d.]+), current: Installed') { $cbsLatest = [pscustomobject]@{ Time = [datetime]::ParseExact($Matches[1],'yyyy-MM-dd HH:mm:ss',[Globalization.CultureInfo]::InvariantCulture); Version = $Matches[2] } }
+        }
+    } catch {}
+
+    # ---- Installierte kumulative Updates
+    $newest = $null
+    try {
+        $packages = @(Get-RollupPackages)
+        if ($packages.Count) { $newest = $packages[0]; & $finding ("Kumulatives Update installiert: {0} (seit {1:dd.MM.yyyy HH:mm})" -f $newest.Version, $newest.InstallTime) }
+        if ($cbsLatest -and $newest) {
+            $toVersion = { param($s) try { [version](($s -split '\.')[0..1] -join '.') } catch { [version]'0.0' } }
+            if ((& $toVersion $cbsLatest.Version) -gt (& $toVersion $newest.Version)) { $newerRemoved = $cbsLatest; & $finding ("Das zuletzt installierte Update {0} ({1:dd.MM.yyyy}) ist nicht mehr installiert – vermutlich bereits durch die Windows-Startreparatur oder manuell entfernt." -f $cbsLatest.Version, $cbsLatest.Time) }
+        }
+    } catch { Write-TaskLog ("Update-Liste nicht lesbar: {0}" -f $_.Exception.Message) }
+
+    # ---- Absturzabbilder
+    $dumpFiles = @()
+    $miniDir = Join-Path $env:WINDIR 'Minidump'
+    if (Test-Path -LiteralPath $miniDir) { $dumpFiles += @(Get-ChildItem -LiteralPath $miniDir -Filter '*.dmp' -File -Force -ErrorAction SilentlyContinue) }
+    $fullDump = Join-Path $env:WINDIR 'MEMORY.DMP'; if (Test-Path -LiteralPath $fullDump -PathType Leaf) { $dumpFiles += Get-Item -LiteralPath $fullDump -Force }
+    $recentCodes = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($dump in ($dumpFiles | Sort-Object LastWriteTime -Descending | Select-Object -First 8)) {
+        $code = $null
+        try {
+            $stream = [IO.FileStream]::new($dump.FullName,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]'ReadWrite,Delete')
+            try { $header = New-Object byte[] 0x60; [void]$stream.Read($header,0,$header.Length) } finally { $stream.Dispose() }
+            $signature = [Text.Encoding]::ASCII.GetString($header,0,8)
+            if ($signature -eq 'PAGEDU64') { $code = [BitConverter]::ToUInt32($header,0x38) } elseif ($signature -eq 'PAGEDUMP') { $code = [BitConverter]::ToUInt32($header,0x20) }
+        } catch {}
+        $codeText = if ($null -ne $code) { ('0x{0:X8} {1}' -f $code, (Get-BugcheckName $code)).Trim() } else { 'Code nicht lesbar' }
+        & $finding ("Bluescreen {0:dd.MM.yyyy HH:mm} ({1}): {2}" -f $dump.LastWriteTime, $dump.Name, $codeText)
+        if ($null -ne $code -and $dump.LastWriteTime -ge (Get-Date).AddDays(-30)) { [void]$recentCodes.Add(('{0:X}' -f $code)) }
+    }
+    if (-not $dumpFiles.Count) { & $finding 'Keine Absturzabbilder (Bluescreens) vorhanden.' }
+    $codes = @($recentCodes | Select-Object -Unique)
+    if (@($codes | Where-Object { $_ -in '7B','ED' }).Count) { & $recommend 2 'Bluescreen INACCESSIBLE_BOOT_DEVICE/UNMOUNTABLE_BOOT_VOLUME: im BIOS den SATA-/NVMe-Modus (AHCI/RAID/Intel VMD) prüfen und den Datenträger testen (Systemdiagnose, CrystalDiskInfo).' }
+    if (@($codes | Where-Object { $_ -in '124','1A','7A','154','24','101' }).Count) { & $recommend 2 'Bluescreens deuten auf Hardware (RAM, Datenträger, CPU): Daten sichern, Speicher- und Datenträgertest, HWMonitor/HeavyLoad zur Kontrolle.' }
+    if (@($codes | Where-Object { $_ -in 'EF','F4','C000021A','6B' }).Count) { & $recommend 3 "Bluescreen durch abgestürzten Systemprozess: 'Windows reparieren' (DISM/SFC) ausführen." }
+    if (@($codes | Where-Object { $_ -in 'A','1E','3B','50','7E','9F','C2','C4','D1','116','119','133','139','1000007E','1000008E' }).Count) { & $recommend 3 'Bluescreens deuten auf einen Treiber (Grafik, Virenschutz, WLAN, Speicher): zuletzt installierte Treiber/Software prüfen, im abgesicherten Modus entfernen bzw. aktualisieren.' }
+
+    # ---- Ereignisprotokoll (14 Tage)
+    $diskErrors = 0; $diskErrorsInternal = @(); $diskErrorsUnknown = 0; $diskRetries = 0; $unexpected = 0
+    try {
+        # Nur Warnungen/Fehler (Level 1-3): Ntfs 98 ist z. B. meist nur die Info 'Volume fehlerfrei'.
+        $events = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 41,6008,1001,7,11,51,153,129,55,98,7000,7001,7023,7026,7031,7034; Level = 1,2,3; StartTime = (Get-Date).AddDays(-14) } -MaxEvents 500 -ErrorAction Stop)
+        # Datenträgerereignisse (7/11/51/55/129/153) erst nach Zuordnung intern/extern weiter unten ausgeben.
+        foreach ($group in ($events | Where-Object { $_.Id -notin 7,11,51,55,129,153 } | Group-Object Id, ProviderName)) {
+            $last = ($group.Group | Sort-Object TimeCreated -Descending | Select-Object -First 1).TimeCreated
+            & $finding ("Ereignis {0} ({1}): {2}x, zuletzt {3:dd.MM.yyyy HH:mm}" -f $group.Group[0].Id, $group.Group[0].ProviderName, $group.Count, $last)
+        }
+        # Echte Defekte (fehlerhafte Blöcke, Controllerfehler, Auslagerungsfehler, beschädigtes Dateisystem) getrennt von Wiederholungen/Resets (153/129, oft USB).
+        # Jeder Fehler wird dem Datenträger zugeordnet: Nur Fehler des Systemlaufwerks führen zu einer dringenden Empfehlung,
+        # Fehler anderer Platten (z. B. zur Prüfung/Sicherung angeschlossene Kundenplatten) erscheinen nur als Befund.
+        $diskErrorEvents = @($events | Where-Object { ($_.Id -in 7,11,51 -and $_.ProviderName -match '(?i)^(disk|stor|nvme|iaStor|stornvme|storahci)') -or ($_.Id -eq 55 -and $_.ProviderName -match '(?i)ntfs') })
+        # NTFS-Selbstreparatur: Meldet Windows dasselbe Volume danach als fehlerfrei (Ntfs 98, Info), gilt der Fehler als erledigt.
+        try {
+            $healthy = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Ntfs'; Id = 98; StartTime = (Get-Date).AddDays(-14) } -MaxEvents 2000 -ErrorAction Stop | Where-Object { [string]$_.Message -match '(?i)fehlerfrei|is healthy|keine Aktion erforderlich|no action is needed' })
+            $resolved = @($diskErrorEvents | Where-Object { $error55 = $_; $_.Id -eq 55 -and ($device = [regex]::Match(((@($_.Properties) | ForEach-Object { [string]$_.Value }) -join ' '), '\\Device\\HarddiskVolume\d+(?!\d)').Value) -and @($healthy | Where-Object { $_.TimeCreated -gt $error55.TimeCreated -and [string]$_.Message -match [regex]::Escape($device) + '(?!\d)' }).Count })
+            if ($resolved.Count) {
+                & $finding ("{0} NTFS-Fehler wurden danach von Windows selbst repariert (Volume als fehlerfrei gemeldet) und werden nicht gewertet." -f $resolved.Count)
+                $diskErrorEvents = @($diskErrorEvents | Where-Object { $resolved -notcontains $_ })
+            }
+        } catch {}
+        $diskRetryEvents = @($events | Where-Object { $_.Id -in 153,129 -and $_.ProviderName -match '(?i)disk|stor|nvme|iaStor|uasp' })
+        $unexpected = @($events | Where-Object { $_.Id -in 41,6008 }).Count
+        foreach ($item in @($diskErrorEvents + $diskRetryEvents)) { $item | Add-Member -NotePropertyName Target -NotePropertyValue (Get-EventDiskTarget $item) -Force }
+        # Externe bzw. heute nicht mehr angeschlossene Datenträger (USB-Sticks/-Platten, Service-Stick, geprüfte Kundenplatten) gehören nicht zum Gerät -> nicht werten.
+        $externalEvents = @(@($diskErrorEvents + $diskRetryEvents) | Where-Object { $_.Target.Kind -in 'Extern','Entfernt' })
+        if ($externalEvents.Count) {
+            Write-TaskLog ("{0} Datenträger-Ereignisse externer bzw. nicht mehr angeschlossener Laufwerke (USB-Stick/-Platte) werden nicht gewertet." -f $externalEvents.Count)
+            $diskErrorEvents = @($diskErrorEvents | Where-Object { $_.Target.Kind -notin 'Extern','Entfernt' })
+            $diskRetryEvents = @($diskRetryEvents | Where-Object { $_.Target.Kind -notin 'Extern','Entfernt' })
+        }
+        foreach ($group in (@($diskErrorEvents | ForEach-Object { $_ | Add-Member -NotePropertyName Kind -NotePropertyValue $_.Target.Kind -Force -PassThru | Add-Member -NotePropertyName Where -NotePropertyValue $_.Target.Label -Force -PassThru }) | Group-Object Kind, Where)) {
+            & $finding ("Datenträger-/Dateisystemfehler: {0}x auf {1}, zuletzt {2:dd.MM.yyyy HH:mm}" -f $group.Count, $group.Group[0].Where, ($group.Group | Sort-Object TimeCreated -Descending | Select-Object -First 1).TimeCreated)
+        }
+        foreach ($group in (@($diskRetryEvents | ForEach-Object { $_ | Add-Member -NotePropertyName Where -NotePropertyValue $_.Target.Label -Force -PassThru }) | Group-Object Where)) {
+            & $finding ("Wiederholungen/Resets (153/129): {0}x auf {1}" -f $group.Count, $group.Name)
+        }
+        $diskErrors = @($diskErrorEvents | Where-Object { $_.Target.Kind -eq 'System' }).Count
+        $diskErrorsInternal = @($diskErrorEvents | Where-Object { $_.Target.Kind -eq 'Intern' })
+        $diskErrorsUnknown = @($diskErrorEvents | Where-Object { $_.Target.Kind -eq 'Unbekannt' }).Count
+        $diskRetries = @($diskRetryEvents | Where-Object { $_.Target.Kind -in 'System','Intern' }).Count
+    } catch { if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') { Write-TaskLog ("Ereignisprotokoll nicht lesbar: {0}" -f $_.Exception.Message) } else { & $finding 'Ereignisprotokoll: keine auffälligen Ereignisse in 14 Tagen.' } }
+    if ($diskErrors) { & $recommend 2 ("{0} Datenträger-/Dateisystemfehler auf dem Systemlaufwerk {1}: Daten sichern, SMART prüfen (Systemdiagnose), CHKDSK." -f $diskErrors, $env:SystemDrive) }
+    if ($diskErrorsInternal.Count) { & $recommend 3 ("{0} Datenträger-/Dateisystemfehler auf {1}: SMART prüfen (Systemdiagnose), Daten sichern, CHKDSK für dieses Laufwerk." -f $diskErrorsInternal.Count, (($diskErrorsInternal | ForEach-Object { $_.Target.Label } | Select-Object -Unique) -join '; ')) }
+    if ($diskErrorsUnknown) { & $recommend 4 ("{0} Datenträger-/Dateisystemfehler ohne erkennbares Laufwerk: SMART des Systemlaufwerks prüfen (Systemdiagnose)." -f $diskErrorsUnknown) }
+    if ($diskRetries -ge 10) { & $recommend 5 ("{0} Wiederholungen/Resets interner Datenträger (Ereignis 153/129): Kabel/Anschluss und SMART prüfen." -f $diskRetries) }
+    if ($unexpected -ge 3) { & $recommend 4 ("{0} unerwartete Abschaltungen/Neustarts in 14 Tagen: Netzteil/Akku, Temperatur (HWMonitor) und Bluescreens prüfen." -f $unexpected) }
+
+    # ---- Geräte mit Fehler
+    try {
+        $problemDevices = @(Get-PnpDevice -PresentOnly -ErrorAction Stop | Where-Object { [string]$_.Status -eq 'Error' })
+        foreach ($device in ($problemDevices | Select-Object -First 15)) { & $finding ("Gerät mit Fehler: {0} ({1})" -f $device.FriendlyName, $device.Class) }
+        if ($problemDevices.Count -and (Test-SafeMode)) { & $finding ("Die {0} Geräte mit Fehler sind im abgesicherten Modus normal (deren Treiber werden dort nicht geladen) – erst im Normalstart bewerten." -f $problemDevices.Count) }
+        elseif ($problemDevices.Count) { & $recommend 4 ("{0} Gerät(e) mit Fehler im Geräte-Manager: Treiber neu installieren bzw. aktualisieren." -f $problemDevices.Count) }
+    } catch {}
+
+    # ---- Startprotokoll
+    $bootLog = Join-Path $env:WINDIR 'ntbtlog.txt'
+    if (Test-Path -LiteralPath $bootLog -PathType Leaf) {
+        $sessions = 0; $lastLoaded = ''; $lastStart = ''
+        # Je Start: Kopfzeile 'Microsoft (R) Windows...', darauf folgend die Datumszeile (Monat Tag Jahr), dann BOOTLOG_LOADED/NOT_LOADED bzw. deutsche Texte.
+        $expectDate = $false; $loadedCount = 0; $bootSummary = New-Object 'System.Collections.Generic.List[string]'
+        foreach ($line in @(Read-FileTail -Path $bootLog -MaxBytes 3MB -Encoding ([Text.Encoding]::Unicode))) {
+            $line = ([string]$line).Trim([char]0xFEFF).Trim()
+            if ($line -match '^Microsoft \(R\) Windows') { if ($sessions) { $bootSummary.Add(('{0}: {1} Treiber, zuletzt {2}' -f $lastStart, $loadedCount, $lastLoaded)) }; $sessions++; $lastStart = ''; $lastLoaded = ''; $loadedCount = 0; $expectDate = $true; continue }
+            if ($expectDate -and $line) { $lastStart = $line; $expectDate = $false; continue }
+            if ($line -match '(?i)^(BOOTLOG_LOADED|Treiber wurde geladen|Loaded driver)\s+(.+)$') { $lastLoaded = ($Matches[2] -split '\\')[-1]; $loadedCount++ }
+        }
+        if ($sessions) { $bootSummary.Add(('{0}: {1} Treiber, zuletzt {2}' -f $lastStart, $loadedCount, $lastLoaded)) }
+        & $finding ("Startprotokoll ntbtlog.txt: {0} Start(s); letzter {1} (Monat Tag Jahr), zuletzt geladener Treiber: {2}" -f $sessions, $lastStart, $lastLoaded)
+        foreach ($entry in ($bootSummary | Select-Object -Last 5)) { Write-TaskLog "  Start $entry" }
+    }
+
+    # ---- Computerschutz und Wiederherstellungspunkte
+    try {
+        $protection = Get-SystemProtectionState
+        $points = @(Get-ComputerRestorePoint -ErrorAction SilentlyContinue)
+        & $finding ("Computerschutz {0}: {1}; Wiederherstellungspunkte: {2}{3}" -f $protection.Drive, $(if ($protection.Enabled) { 'aktiv' } elseif ($protection.BlockedByPolicy) { 'per Richtlinie gesperrt' } else { 'aus' }), $points.Count, $(if ($points.Count) { ', neuester ' + ([Management.ManagementDateTimeConverter]::ToDateTime(($points | Sort-Object SequenceNumber | Select-Object -Last 1).CreationTime)).ToString('dd.MM.yyyy HH:mm') } else { '' }))
+        if (-not $protection.Enabled -and -not $protection.BlockedByPolicy) { & $recommend 5 "Computerschutz ist aus: bei der nächsten Reparatur aktivieren lassen ('Windows reparieren' bietet das an)." }
+        if ($points.Count -and ($srtTime -or $codes.Count -or $pendingReasons.Count)) { & $recommend 6 'Alternative: Systemwiederherstellung (rstrui.exe) auf einen Punkt vor Beginn des Problems.' }
+    } catch {}
+
+    # ---- Kumulatives Update als Ursache?
+    if ($newest) {
+        $recentUpdate = $newest.InstallTime -ge (Get-Date).AddDays(-10)
+        $problemAfterUpdate = ($codes.Count -gt 0) -or ($unexpected -gt 0) -or ($null -ne $srtTime -and $srtTime -ge $newest.InstallTime)
+        # Wurde ein neueres Update schon entfernt, ist das jetzige nur "wieder aktiv geworden" (Windows setzt dabei das Installationsdatum neu).
+        # Ebenso, wenn es erst NACH dem letzten erfolgreichen Start "installiert" wurde – auf einem nicht startenden PC kann das nur eine Entfernung gewesen sein.
+        $reactivated = ($null -ne $newerRemoved) -or ($null -ne $lastGoodBoot -and $newest.InstallTime -gt $lastGoodBoot)
+        if ($reactivated) {
+            & $finding ("Update {0} ist vermutlich nur wieder aktiv geworden, weil ein neueres entfernt wurde (Datum {1:dd.MM.yyyy HH:mm} = Zeitpunkt der Entfernung) – es ist nicht die Ursache." -f $newest.Version, $newest.InstallTime)
+            & $recommend 3 "Kein weiteres Update entfernen: Das fehlerhafte Update ist bereits entfernt. Stattdessen normal neu starten; startet Windows, 'Windows reparieren' ausführen (DISM/SFC)."
+        } elseif (-not (Test-SafeMode) -and ($faultyLcu -or ($recentUpdate -and $problemAfterUpdate))) {
+            & $finding ("Windows läuft gerade normal – das Update {0} nicht entfernen (es ist offenbar nicht die Ursache bzw. ein Problem tritt nur gelegentlich auf). Bei Bluescreens die Absturzanalyse oben beachten." -f $newest.Version)
+        } elseif ($faultyLcu -or ($recentUpdate -and $problemAfterUpdate)) {
+            & $recommend 3 ("Das kumulative Update {0} (installiert {1:dd.MM.yyyy}) kommt als Ursache in Frage: 'Kumulatives Update entfernen', danach 'Windows Update pausieren', damit es nicht sofort zurückkommt." -f $newest.Version, $newest.InstallTime)
+        }
+    }
+    Invoke-KnownProblemDriverCheck -Recommend $recommend
+    Invoke-IntelCpuCheck -Recommend $recommend
+    if ((Test-SafeMode) -and -not @($recommendations | Where-Object { $_.Priority -le 3 }).Count) { & $recommend 3 "Im abgesicherten Modus keine eindeutige Ursache: 'Windows reparieren' (SFC) ausführen; Treiber/Virenschutz als Ursache prüfen; danach normal starten." }
+
+    # ---- Ergebnis
+    Complete-Recommendations -List $recommendations -NoneText 'Keine Auffälligkeiten gefunden, die auf ein Startproblem hindeuten.'
+}
+
+function Invoke-RemoveCumulativeUpdate {
+    param([Parameter(Mandatory=$true)][string]$PackageName)
+    Write-TaskLog "Kumulatives Update entfernen: $PackageName"
+    New-SafetyRestorePoint -Description 'System-Service-Kit: vor Update-Entfernung' -EnableProtection:$EnableSystemProtection
+    $package = $null
+    try { $package = Get-WindowsPackage -Online -PackageName $PackageName -ErrorAction Stop } catch { throw "Paket nicht gefunden: $PackageName" }
+    if ([string]$package.PackageState -ne 'Installed') { throw ("Paket ist nicht als installiert gemeldet (Status {0}); nichts entfernt." -f $package.PackageState) }
+    Write-TaskLog ("Paket bestätigt: Status {0}, installiert {1}" -f $package.PackageState, $package.InstallTime)
+    $code = Invoke-NativeCommand (Get-WindowsToolPath 'Dism.exe') @('/Online','/Remove-Package',"/PackageName:$PackageName",'/NoRestart') 'DISM Update entfernen' -SuccessCodes 0,3010
+    if ($code -in 0,3010) {
+        Write-TaskLog 'Update entfernt. Windows muss neu gestartet werden, um die Entfernung abzuschließen (nicht ausschalten, bis der Neustart fertig ist).'
+        Write-TaskLog "Empfehlung: danach 'Windows Update pausieren', damit das Update nicht sofort erneut installiert wird."
+    } elseif ($code -eq -2146498523) {
+        Add-TaskIssue "Fehler 0x800F0825: Dieses Update lässt sich nicht deinstallieren (dauerhaftes bzw. mit dem Wartungsstapel kombiniertes Paket). Es wurde nichts geändert. Alternativen: Systemwiederherstellung auf einen Punkt vor der Installation (rstrui bzw. WinLiveStick 'Systemwiederherstellung (Windows)'), WinRE > Problembehandlung > 'Updates deinstallieren' > 'Neuestes Qualitätsupdate deinstallieren'. Läuft Windows normal, Update nicht entfernen."
+    } elseif ($code -eq -2146498513) {
+        Add-TaskIssue 'Fehler 0x800F082F: Ein Update-Vorgang ist noch offen. Zuerst neu starten und Windows den Vorgang abschließen lassen, danach erneut versuchen.'
+    }
+}
+
+function Invoke-PauseWindowsUpdate {
+    param([int]$Days)
+    $key = 'HKLM:\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings'
+    $names = @('PauseUpdatesStartTime','PauseUpdatesExpiryTime','PauseFeatureUpdatesStartTime','PauseFeatureUpdatesEndTime','PauseQualityUpdatesStartTime','PauseQualityUpdatesEndTime')
+    if ($Days -le 0) {
+        foreach ($name in $names) { Remove-ItemProperty -LiteralPath $key -Name $name -ErrorAction SilentlyContinue }
+        Write-TaskLog 'Pause für Windows Update aufgehoben.'
+    } else {
+        $Days = [Math]::Min(35, $Days)
+        $start = (Get-Date).ToUniversalTime(); $end = $start.AddDays($Days)
+        $startText = $start.ToString('yyyy-MM-ddTHH:mm:ssZ',[Globalization.CultureInfo]::InvariantCulture); $endText = $end.ToString('yyyy-MM-ddTHH:mm:ssZ',[Globalization.CultureInfo]::InvariantCulture)
+        if (-not (Test-Path -LiteralPath $key)) { New-Item -Path $key -Force | Out-Null }
+        $values = @{ PauseUpdatesStartTime = $startText; PauseUpdatesExpiryTime = $endText; PauseFeatureUpdatesStartTime = $startText; PauseFeatureUpdatesEndTime = $endText; PauseQualityUpdatesStartTime = $startText; PauseQualityUpdatesEndTime = $endText }
+        foreach ($name in $values.Keys) { Set-ItemProperty -LiteralPath $key -Name $name -Value $values[$name] -Type String -ErrorAction Stop }
+        Write-TaskLog ("Windows Update pausiert bis {0:dd.MM.yyyy HH:mm} ({1} Tage). Die Einstellungsseite zeigt die Pause zur Kontrolle an." -f $end.ToLocalTime(), $Days)
+    }
+    if (-not (Test-SafeMode)) { try { Start-Process -FilePath 'ms-settings:windowsupdate' } catch {} }
+}
+
+function Invoke-ExitSafeMode {
+    param([string]$BootLog)
+    $bcdedit = Get-WindowsToolPath 'bcdedit.exe'
+    $bcd = @(Get-NativeOutput $bcdedit @('/enum','{current}'))
+    $changed = $false
+    foreach ($property in 'safeboot','safebootalternateshell') {
+        if ($bcd | Where-Object { $_ -match ('^\s*{0}\s' -f $property) }) {
+            if ((Invoke-NativeCommand $bcdedit @('/deletevalue','{current}',$property) "Startkonfiguration: $property entfernen") -eq 0) { $changed = $true }
+        }
+    }
+    if ($changed) { Write-TaskLog 'Abgesicherter Modus beendet: Beim nächsten Neustart startet Windows normal.' }
+    else { Write-TaskLog 'Abgesicherter Modus ist in der Startkonfiguration nicht dauerhaft eingestellt (kein safeboot-Eintrag). Ein normaler Neustart genügt.' }
+    if ($BootLog -eq 'on') { if ((Invoke-NativeCommand $bcdedit @('/set','{current}','bootlog','Yes') 'Startprotokollierung einschalten') -eq 0) { Write-TaskLog 'Startprotokollierung eingeschaltet: Beim nächsten Start schreibt Windows C:\Windows\ntbtlog.txt (danach mit "Startprobleme analysieren" auswerten).' } }
+    elseif ($BootLog -eq 'off') { if ((Invoke-NativeCommand $bcdedit @('/set','{current}','bootlog','No') 'Startprotokollierung ausschalten') -eq 0) { Write-TaskLog 'Startprotokollierung ausgeschaltet.' } }
+}
+
+# ---------------------------------------------------------------------------
+# Treiber: gemeinsame Hilfsfunktionen (gleich in System-Service-Kit und WinLiveStick)
+# Get-DriverHint, Get-BlueScreenDrivers (BlueScreenView), Get-SetupApiDriverEvents (setupapi.dev.log)
+# ---------------------------------------------------------------------------
+$script:SetupApiErrorTexts = @{ 'E0000203' = 'kein Treiber ausgewählt'; 'E0000228' = 'kein passender Treiber gefunden'; 'E000022F' = 'Treiberpaket ohne Signaturkatalog'; 'E000024B' = 'Datei nicht im Signaturkatalog (Signatur ungültig)'; 'E0000247' = 'Aufnahme in den Treiberspeicher fehlgeschlagen'; 'E0000248' = 'Installation per Richtlinie blockiert'; 'E0000235' = 'falsche Architektur (32/64 Bit)'; '800B0109' = 'Zertifikat nicht vertrauenswürdig'; '800B0100' = 'keine digitale Signatur'; '80070005' = 'Zugriff verweigert'; '00000005' = 'Zugriff verweigert'; '000005B4' = 'Zeitüberschreitung' }
+
+function Get-DriverHint {
+    # Ordnet bekannte Treiberdateien einem Gerät bzw. Programm zu (Bluescreens, Startprotokolle).
+    param([string]$Driver)
+    $d = ([string]$Driver).Trim().ToLowerInvariant()
+    if (-not $d) { return '' }
+    $table = [ordered]@{
+        '^(ntoskrnl|ntkrnlmp|ntkrnlpa|ntkrpamp)\.exe$' = 'Windows-Kern – keine eindeutige Treiberursache (oft Arbeitsspeicher, Datenträger oder ein anderer Treiber)'
+        '^hal\.dll$' = 'Windows-Hardwareschicht – oft Hardware/BIOS'
+        '^(nvlddmkm|nvhda|nvvad|nvvhci)' = 'NVIDIA-Grafiktreiber'
+        '^(atikmdag|atikmpag|amdkmdag|amdkmpfd|amdfendr|amdxe)' = 'AMD-Grafiktreiber'
+        '^(igdkmd|igfx|iumd)' = 'Intel-Grafiktreiber'
+        '^(dxgkrnl|dxgmms\d|watchdog)\.sys$' = 'Windows-Grafiksystem – Ursache meist der Grafiktreiber'
+        '^(rt640x64|rt68cx21|rtcx21|rt25cx21|rtux64w10|rtump64x64)' = 'Realtek-Netzwerktreiber (LAN)'
+        '^(rtwlan|rtl8|rtkfilter)' = 'Realtek-WLAN-Treiber'
+        '^(netwtw|netwbw|netwsw|netwns)' = 'Intel-WLAN-Treiber'
+        '^(e1d|e1r|e1i|e1c|e2f|ixgbn)' = 'Intel-Netzwerktreiber (LAN)'
+        '^(athw|athr|qcamain|qcwlan)' = 'Qualcomm/Atheros-WLAN-Treiber'
+        '^(bcmwl|bcmpcie)' = 'Broadcom-WLAN-Treiber'
+        '^(iastor|iavroc|rstmwdrv)' = 'Intel-RST-Speichertreiber (RAID/VMD)'
+        '^(secnvme|samsungnvme)' = 'Samsung-NVMe-Treiber'
+        '^(rtkvhd64|rtkhdaud|rtkvhda)' = 'Realtek-Audiotreiber'
+        '^(intcaudiobus|intcoed|intcdaud|ismserv)' = 'Intel-Audiotreiber'
+        '^(stornvme|storport|storahci|nvme|disk|classpnp|ataport|msahci|partmgr|volmgr|volsnap|mountmgr)\.sys$' = 'Windows-Speichertreiber – oft Datenträger, Kabel oder Firmware'
+        '^(win32k\w*|cng|ksecdd|fltmgr|ntfs|ndis|tcpip|netio|afd|http|clfs|ci|pci|acpi|wdf01000|wudfrd|ks|portcls|hdaudbus|usbport|usbxhci|ucx01000|usbhub3|usbccgp|hidclass|i8042prt|kbdclass|mouclass|wfplwfs|fwpkclnt|msrpc|tm|pdc|intelppm|amdppm)\.(sys|dll)$' = 'Windows-Bestandteil – Ursache meist ein darunterliegender Fremdtreiber oder Hardware'
+        '^(asw|avgsp|avgsnx|avgmonflt)' = 'Avast/AVG-Virenschutz'
+        '^(klif|kl1|klflt|klhk|klgse|kneps|klwfp)' = 'Kaspersky-Virenschutz'
+        '^mfe' = 'McAfee-Virenschutz'
+        '^(symefasi|srtsp|symnets|sysplant|bhdrvx|ccsetx|idsvia|eectrl)' = 'Norton/Symantec-Virenschutz'
+        '^(bddevflt|trufos|avc3|avckf|gzflt|bdsandbox|bdvedisk|atc)\.sys$' = 'Bitdefender-Virenschutz'
+        '^(eamonm|ehdrv|epfw|epfwwfp|edevmon)' = 'ESET-Virenschutz'
+        '^(avgntflt|avipbb|avkmgr|avnetflt)' = 'Avira-Virenschutz'
+        '^(gdbehave|gdkbflt|gdwfpcd|hookcentre|psinprot|psinfile)' = 'G DATA-Virenschutz'
+        '^(fsdfw|fsbts|fshs|fsgk)' = 'F-Secure-Virenschutz'
+        '^(mbam|farflt|mwac)' = 'Malwarebytes'
+        '^(vboxdrv|vboxsup|vboxnetlwf|vmci|vmx86|vmnetuserif)' = 'Virtualisierungssoftware (VirtualBox/VMware)'
+        '^(easyanticheat|beservice|bedaisy|vgk|faceit)' = 'Anti-Cheat-Treiber eines Spiels'
+        '^(cpuz|hwinfo|aida|winring0|rtcore64|gdrv|asio|atsziousb|glckio|iqvw64e)' = 'Hardware-Tool (Übertaktung/Überwachung, z. B. MSI Afterburner, CPU-Z)'
+        '^(dtsoftbus|dtlitescsibus|sptd)' = 'Laufwerksemulation (DAEMON Tools o. ä.)'
+    }
+    foreach ($pattern in $table.Keys) { if ($d -match $pattern) { return $table[$pattern] } }
+    return ''
+}
+
+function Get-BlueScreenDrivers {
+    # Wertet Minidumps mit BlueScreenView aus (auslösender Treiber laut Absturz-Stack). Die Abbilder werden vorher in einen
+    # Arbeitsordner kopiert (Original bleibt unberührt; klappt auch bei gesperrtem Minidump-Ordner). Rückgabe: ein Objekt je Absturz.
+    param([string]$DumpFolder,[string]$ToolPath,[int]$Days = 60,[string]$WorkRoot = [IO.Path]::GetTempPath())
+    $result = New-Object 'System.Collections.Generic.List[object]'
+    if (-not $ToolPath -or -not (Test-Path -LiteralPath $ToolPath -PathType Leaf)) { return @() }
+    if (-not $DumpFolder -or -not (Test-Path -LiteralPath $DumpFolder -PathType Container)) { return @() }
+    $dumps = @(Get-ChildItem -LiteralPath $DumpFolder -Filter '*.dmp' -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -ge (Get-Date).AddDays(-$Days) } | Sort-Object LastWriteTime -Descending | Select-Object -First 20)
+    if (-not $dumps.Count) { return @() }
+    $work = Join-Path $WorkRoot ('BSV_' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+    try {
+        New-Item -ItemType Directory -Path $work -Force | Out-Null
+        foreach ($dump in $dumps) { try { Copy-Item -LiteralPath $dump.FullName -Destination $work -Force -ErrorAction Stop } catch {} }
+        $xmlPath = Join-Path $work 'ergebnis.xml'
+        $process = Start-Process -FilePath $ToolPath -ArgumentList @('/LoadFrom', '1', '/MiniDumpFolder', ('"{0}"' -f $work), '/sxml', ('"{0}"' -f $xmlPath)) -WindowStyle Hidden -PassThru
+        $null = $process.Handle
+        if (-not $process.WaitForExit(120000)) { try { $process.Kill() } catch {}; return @() }
+        if (-not (Test-Path -LiteralPath $xmlPath -PathType Leaf)) { return @() }
+        $bytes = [IO.File]::ReadAllBytes($xmlPath)
+        $text = [Text.Encoding]::Default.GetString($bytes)
+        if ($text -cmatch 'Ã[\u0080-¿]') { $text = [Text.Encoding]::UTF8.GetString($bytes) }
+        $xml = New-Object Xml.XmlDocument; $xml.LoadXml($text)
+        foreach ($item in @($xml.DocumentElement.ChildNodes | Where-Object { $_.NodeType -eq 'Element' })) {
+            $values = @{}
+            foreach ($child in @($item.ChildNodes | Where-Object { $_.NodeType -eq 'Element' })) { $values[($child.Name -replace '[^A-Za-z0-9]', '').ToLowerInvariant()] = ([string]$child.InnerText).Trim() }
+            $file = [string]$values['dumpfile']
+            $source = $dumps | Where-Object { $_.Name -ieq $file } | Select-Object -First 1
+            $driver = [string]$values['causedbydriver']
+            [void]$result.Add([pscustomobject]@{ File = $file; Time = $(if ($source) { $source.LastWriteTime } else { $null }); Code = [string]$values['bugcheckcode']; Name = [string]$values['bugcheckstring']; Driver = $driver; Description = [string]$values['filedescription']; Product = [string]$values['productname']; Company = [string]$values['company']; Version = [string]$values['fileversion']; Hint = (Get-DriverHint $driver) })
+        }
+    } catch {
+    } finally { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
+    return $result.ToArray()
+}
+
+function Get-SetupApiDriverEvents {
+    # Treiberinstallationen aus setupapi.dev.log (Abschnitte '>>>  [Titel]'... '<<<  [Exit status: SUCCESS|FAILURE(0x...)]').
+    # Arrival = reine Geräteanmeldung (Hardware initiated + SUCCESS), kein neuer Treiber.
+    param([string]$Path,[int]$Days = 30,[datetime]$Now = (Get-Date))
+    $list = New-Object 'System.Collections.Generic.List[object]'
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) { return @() }
+    $lines = @()
+    try {
+        $stream = [IO.FileStream]::new($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]'ReadWrite,Delete')
+        try {
+            $start = [Math]::Max([int64]0, $stream.Length - 8MB); [void]$stream.Seek($start, [IO.SeekOrigin]::Begin)
+            $buffer = New-Object byte[] ($stream.Length - $start); $read = 0
+            while ($read -lt $buffer.Length) { $n = $stream.Read($buffer, $read, $buffer.Length - $read); if ($n -le 0) { break }; $read += $n }
+            $lines = [Text.Encoding]::Default.GetString($buffer, 0, $read) -split "`r?`n"
+        } finally { $stream.Dispose() }
+    } catch { return @() }
+    $since = $Now.AddDays(-$Days); $current = $null
+    foreach ($line in $lines) {
+        if ($line -match '^>>>\s+\[(.+)\]\s*$') { $current = [pscustomobject]@{ Title = $Matches[1].Trim(); Time = $null; Description = ''; Inf = ''; Status = ''; Code = ''; CodeText = ''; Arrival = $false }; continue }
+        if ($null -eq $current) { continue }
+        if ($null -eq $current.Time -and $line -match '^>>>\s+Section start (\d{4})/(\d{2})/(\d{2}) (\d{2}):(\d{2}):(\d{2})') { try { $current.Time = [datetime]::new([int]$Matches[1], [int]$Matches[2], [int]$Matches[3], [int]$Matches[4], [int]$Matches[5], [int]$Matches[6]) } catch {}; continue }
+        if (-not $current.Description -and $line -match '(?i)\bDescription\s*[-:]\s*\[([^\]]+)\]') { $current.Description = $Matches[1].Trim() }
+        if (-not $current.Inf -and $line -match '(?i)\b(oem\d+\.inf)\b') { $current.Inf = $Matches[1] }
+        if ($line -match '^<<<\s+\[Exit status:\s*(SUCCESS|FAILURE)(?:\((0x[0-9a-fA-F]+)\))?') {
+            $current.Status = if ($Matches[1] -eq 'SUCCESS') { 'OK' } else { 'FEHLER' }
+            if ($Matches[2]) { $hex = $Matches[2].Substring(2).ToUpperInvariant().PadLeft(8, '0'); $current.Code = '0x' + $hex; $current.CodeText = [string]$script:SetupApiErrorTexts[$hex] }
+            $current.Arrival = ($current.Status -eq 'OK' -and $current.Title -match '(?i)Hardware initiated')
+            $current | Add-Member -NotePropertyName Label -NotePropertyValue $(if ($current.Description) { $current.Description } else { $current.Title -replace '^(.+?) - .*\\([^\\]+\.inf)\s*$', '$1 - $2' }) -Force
+            $relevant = $current.Title -match '(?i)^(Device Install \(|Install Driver Package|Import Driver Package|SetupCopyOEMInf|Driver Install|Install Device)'
+            if ($relevant -and $current.Time -and $current.Time -ge $since) { [void]$list.Add($current) }
+            $current = $null
+        }
+    }
+    return $list.ToArray()
+}
+
+function Get-OpenSetupApiFailures {
+    # Fehlgeschlagene Installationen, für die danach keine erfolgreiche Installation desselben Geräts/Pakets folgte.
+    param([object[]]$Events)
+    $failed = @($Events | Where-Object { $_.Status -eq 'FEHLER' })
+    return @($failed | Where-Object { $f = $_; -not @($Events | Where-Object { $_.Status -eq 'OK' -and $_.Title -eq $f.Title -and $_.Time -gt $f.Time }).Count })
+}
+
+# ---------------------------------------------------------------------------
+# Treiber prüfen / installieren (Kit 1.16) und Computerschutz einrichten
+# ---------------------------------------------------------------------------
+$script:DeviceProblemTexts = @{
+    1 = 'nicht richtig konfiguriert (Treiber fehlt oder passt nicht)'; 3 = 'Treiber beschädigt oder zu wenig Systemressourcen'; 10 = 'Gerät kann nicht gestartet werden'
+    12 = 'Ressourcenkonflikt'; 14 = 'Neustart erforderlich'; 18 = 'Treiber muss neu installiert werden'; 19 = 'Registrierungseintrag beschädigt'
+    21 = 'wird gerade entfernt'; 22 = 'deaktiviert'; 24 = 'nicht vorhanden oder Treiber unvollständig'; 28 = 'kein Treiber installiert'
+    29 = 'von der Firmware (BIOS) deaktiviert'; 31 = 'Treiber kann nicht geladen werden'; 32 = 'Treiberdienst deaktiviert'; 33 = 'Ressourcen nicht ermittelbar'
+    35 = 'BIOS-/Firmware-Tabelle fehlerhaft'; 37 = 'Treiber meldet Fehler beim Start'; 38 = 'alte Treiberinstanz noch geladen'; 39 = 'Treiber beschädigt oder fehlt'
+    40 = 'Registrierung des Treiberdienstes fehlerhaft'; 41 = 'Treiber geladen, Hardware nicht gefunden'; 43 = 'Gerät hat ein Problem gemeldet und wurde angehalten'
+    44 = 'von einem Programm angehalten'; 47 = 'zum sicheren Entfernen vorbereitet'; 48 = 'Treiber wegen bekannter Probleme blockiert'; 49 = 'Registrierung zu groß'
+    50 = 'Eigenschaften nicht anwendbar'; 51 = 'wartet auf ein anderes Gerät'; 52 = 'digitale Signatur des Treibers ungültig'; 54 = 'Fehler beim Zurücksetzen (ACPI)'
+}
+$script:HardwareVendorIds = @{ '8086' = 'Intel'; '8087' = 'Intel'; '10DE' = 'NVIDIA'; '1002' = 'AMD'; '1022' = 'AMD'; '10EC' = 'Realtek'; '0BDA' = 'Realtek'; '14E4' = 'Broadcom'; '0A5C' = 'Broadcom'; '168C' = 'Qualcomm Atheros'; '17CB' = 'Qualcomm'; '0CF3' = 'Qualcomm Atheros'; '1B21' = 'ASMedia'; '1912' = 'Renesas'; '144D' = 'Samsung'; '15B7' = 'SanDisk/WD'; '1C5C' = 'SK hynix'; '197B' = 'JMicron'; '1217' = 'O2Micro'; '13D3' = 'AzureWave/IMC'; '04F2' = 'Chicony (Kamera)'; '5986' = 'Bison (Kamera)'; '0C45' = 'Microdia (Kamera)'; '06CB' = 'Synaptics'; '04F3' = 'Elan'; '27C6' = 'Goodix (Fingerabdruck)'; '138A' = 'Synaptics/Validity (Fingerabdruck)'; '1180' = 'Ricoh' }
+
+function Get-BlueScreenViewPath {
+    $sub = if ($script:CanRunX64) { 'x64' } else { 'x86' }
+    $path = Join-Path $PSScriptRoot ("Tools\BlueScreenView\$sub\BlueScreenView.exe")
+    if (Test-Path -LiteralPath $path -PathType Leaf) { return $path }
+    return $null
+}
+
+function Get-DriverVendorAdvice {
+    # Hersteller erkennen und passendes Treiberwerkzeug nennen (installiert ja/nein); Eigenbau -> Mainboard-Hersteller.
+    $cs = $null; $board = $null
+    try { $cs = Get-CimInstance Win32_ComputerSystem -ErrorAction Stop } catch {}
+    try { $board = Get-CimInstance Win32_BaseBoard -ErrorAction Stop | Select-Object -First 1 } catch {}
+    $maker = ([string]$cs.Manufacturer).Trim(); $model = ([string]$cs.Model).Trim()
+    $placeholder = '(?i)^(system manufacturer|system product name|to be filled by o\.?e\.?m\.?|default string|o\.?e\.?m\.?|not applicable|none|)$'
+    $eigenbau = ($maker -match $placeholder) -or ($model -match $placeholder)
+    $vendorName = if ($eigenbau -and $board) { ([string]$board.Manufacturer).Trim() } else { $maker }
+    $device = if ($eigenbau -and $board) { 'Eigenbau-PC – Mainboard {0} {1}' -f $vendorName, ([string]$board.Product).Trim() } else { ('{0} {1}' -f $maker, $model).Trim() }
+    $names = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($path in 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*') {
+        try { foreach ($entry in @(Get-ItemProperty -Path $path -ErrorAction SilentlyContinue)) { if ($entry.DisplayName) { $names.Add([string]$entry.DisplayName) } } } catch {}
+    }
+    try { foreach ($app in @(Get-AppxPackage -AllUsers -ErrorAction Stop)) { $names.Add([string]$app.Name) } } catch {}
+    $catalog = @(
+        @{ Match = '(?i)lenovo'; Tool = 'Lenovo Vantage (Microsoft Store) bzw. Lenovo System Update'; Detect = '(?i)Lenovo (Vantage|System Update|Commercial Vantage)|LenovoCompanion|LenovoSettingsforEnterprise'; Url = 'pcsupport.lenovo.com' }
+        @{ Match = '(?i)^dell'; Tool = 'Dell Command | Update bzw. Dell SupportAssist'; Detect = '(?i)Dell (Command \| Update|SupportAssist|Update)'; Url = 'dell.com/support' }
+        @{ Match = '(?i)^(hp|hewlett)'; Tool = 'HP Support Assistant (Business-Geräte: HP Image Assistant)'; Detect = '(?i)HP Support (Assistant|Solutions)|HP Image Assistant|HPSupportAssistant'; Url = 'support.hp.com' }
+        @{ Match = '(?i)asus'; Tool = $(if ($eigenbau) { 'ASUS Armoury Crate bzw. Supportseite des Mainboards' } else { 'MyASUS' }); Detect = '(?i)MyASUS|ASUSPCAssistant|Armoury Crate'; Url = 'asus.com/support' }
+        @{ Match = '(?i)^acer'; Tool = 'Acer Care Center'; Detect = '(?i)Acer Care Center|AcerCareCenter'; Url = 'acer.com/support' }
+        @{ Match = '(?i)micro-star|^msi'; Tool = 'MSI Center'; Detect = '(?i)MSI Center|MICRO-STARINTERNATION'; Url = 'msi.com/support' }
+        @{ Match = '(?i)gigabyte'; Tool = 'GIGABYTE Control Center'; Detect = '(?i)GIGABYTE Control Center|App Center'; Url = 'gigabyte.com/support' }
+        @{ Match = '(?i)asrock'; Tool = 'Supportseite des Mainboards (ASRock)'; Detect = '(?i)^$'; Url = 'asrock.com/support' }
+        @{ Match = '(?i)medion'; Tool = 'Treiber von der Medion-Supportseite'; Detect = '(?i)^$'; Url = 'medion.com/support' }
+        @{ Match = '(?i)fujitsu'; Tool = 'Fujitsu DeskUpdate'; Detect = '(?i)DeskUpdate'; Url = 'support.ts.fujitsu.com' }
+        @{ Match = '(?i)samsung'; Tool = 'Samsung Update'; Detect = '(?i)Samsung Update|SamsungUpdate'; Url = 'samsung.com/support' }
+        @{ Match = '(?i)microsoft'; Tool = 'Windows Update (Surface-Treiber und Firmware kommen darüber)'; Detect = '(?i)^$'; Url = 'support.microsoft.com/surface' }
+    )
+    $entry = $catalog | Where-Object { $vendorName -match $_.Match } | Select-Object -First 1
+    $tool = ''; $url = ''; $installed = $false
+    if ($entry) { $tool = $entry.Tool; $url = $entry.Url; $installed = [bool](@($names | Where-Object { $_ -match $entry.Detect }).Count) }
+    elseif ($eigenbau) { $tool = 'Supportseite des Mainboard-Herstellers ({0})' -f $device }
+    elseif ($vendorName) { $tool = 'Supportseite bzw. Treiberwerkzeug von {0}' -f $vendorName }
+    $gpuTools = @()
+    $gpus = @(); try { $gpus = @(Get-CimInstance Win32_VideoController -ErrorAction Stop | ForEach-Object { [string]$_.Name }) } catch {}
+    if (@($gpus | Where-Object { $_ -match '(?i)nvidia' }).Count) { $gpuTools += 'NVIDIA App (NVIDIA-Grafik)' }
+    if (@($gpus | Where-Object { $_ -match '(?i)\b(amd|radeon)\b' }).Count) { $gpuTools += 'AMD Software: Adrenalin Edition (AMD-Grafik)' }
+    if (@($gpus | Where-Object { $_ -match '(?i)intel' }).Count) { $gpuTools += 'Intel Driver & Support Assistant (Intel-Grafik, -WLAN, -Bluetooth)' }
+    return [pscustomobject]@{ Device = $device; Eigenbau = $eigenbau; Tool = $tool; Url = $url; Installed = $installed; GpuTools = $gpuTools }
+}
+
+# Windows Update (COM) läuft in einem eigenen PowerShell-Prozess (Start-Job), damit eine hängende Suche per Zeitlimit abgebrochen werden kann.
+$script:WuDriverJob = {
+    param([string]$IdList, [bool]$Install)
+    $ErrorActionPreference = 'Stop'
+    $wanted = @($IdList -split ',' | Where-Object { $_ })
+    $session = New-Object -ComObject Microsoft.Update.Session
+    $session.ClientApplicationID = 'System-Service-Kit'
+    $searcher = $session.CreateUpdateSearcher()
+    $searcher.Online = $true
+    $found = $searcher.Search("IsInstalled=0 and Type='Driver' and IsHidden=0")
+    $items = New-Object System.Collections.ArrayList
+    $selection = New-Object -ComObject Microsoft.Update.UpdateColl
+    for ($i = 0; $i -lt $found.Updates.Count; $i++) {
+        $u = $found.Updates.Item($i)
+        $id = [string]$u.Identity.UpdateID
+        $date = ''; try { $date = ([datetime]$u.DriverVerDate).ToString('dd.MM.yyyy') } catch {}
+        [void]$items.Add([pscustomobject]@{ Id = $id; Title = [string]$u.Title; Class = [string]$u.DriverClass; Model = [string]$u.DriverModel; Provider = [string]$u.DriverProvider; Date = $date; SizeMB = [Math]::Round([double]$u.MaxDownloadSize / 1MB, 1); Result = ''; Reboot = $false })
+        if ($Install -and $wanted -contains $id) { if (-not $u.EulaAccepted) { $u.AcceptEula() }; [void]$selection.Add($u) }
+    }
+    if ($Install -and $selection.Count -gt 0) {
+        $downloader = $session.CreateUpdateDownloader(); $downloader.Updates = $selection; [void]$downloader.Download()
+        $installer = $session.CreateUpdateInstaller(); $installer.Updates = $selection
+        $outcome = $installer.Install()
+        for ($i = 0; $i -lt $selection.Count; $i++) {
+            $r = $outcome.GetUpdateResult($i); $id = [string]$selection.Item($i).Identity.UpdateID
+            $item = $items | Where-Object { $_.Id -eq $id } | Select-Object -First 1
+            $item.Result = switch ([int]$r.ResultCode) { 2 { 'installiert' } 3 { 'installiert (mit Fehlern)' } 4 { 'FEHLGESCHLAGEN (0x{0:X8})' -f $r.HResult } 5 { 'abgebrochen' } default { 'nicht installiert' } }
+            $item.Reboot = [bool]$r.RebootRequired
+        }
+    }
+    $items
+}
+
+function Invoke-WindowsUpdateDriverJob {
+    param([string[]]$Ids = @(), [switch]$Install, [int]$TimeoutSeconds = 300)
+    $job = Start-Job -ScriptBlock $script:WuDriverJob -ArgumentList ((@($Ids) -join ',')), ([bool]$Install)
+    try {
+        if (-not (Wait-Job -Job $job -Timeout $TimeoutSeconds)) { throw ('Windows Update hat nach {0} Minuten nicht geantwortet.' -f [Math]::Ceiling($TimeoutSeconds / 60)) }
+        return @(Receive-Job -Job $job -ErrorAction Stop)
+    } finally { Remove-Job -Job $job -Force -ErrorAction SilentlyContinue }
+}
+
+function Invoke-DriverCheck {
+    Write-TaskLog 'Treiber prüfen gestartet (nur lesend; Windows Update wird nur durchsucht, nichts installiert).'
+    $recommendations = New-Object 'System.Collections.Generic.List[object]'
+    $recommend = { param([int]$Priority,[string]$Text) [void]$recommendations.Add([pscustomobject]@{ Priority = $Priority; Text = $Text }) }
+    $finding = { param([string]$Text) Write-TaskLog "BEFUND: $Text" }
+    $safeMode = Test-SafeMode
+    if ($safeMode) { & $finding 'Windows läuft im abgesicherten Modus: Viele Treiber sind dort absichtlich nicht geladen. Gerätefehler und Windows Update erst im Normalstart bewerten.' }
+
+    # ---- 1. Gerät und Hersteller
+    $vendor = Get-DriverVendorAdvice
+    Write-TaskLog ("Gerät: {0}" -f $vendor.Device)
+    if ($vendor.Tool) { Write-TaskLog ("Treiberquelle des Herstellers: {0}{1}{2}" -f $vendor.Tool, $(if ($vendor.Url) { " ($($vendor.Url))" } else { '' }), $(if ($vendor.Installed) { ' – installiert' } else { ' – nicht installiert' })) }
+    foreach ($gpuTool in $vendor.GpuTools) { Write-TaskLog "Grafiktreiber direkt vom Chiphersteller: $gpuTool" }
+
+    # ---- 2. Geräte ohne bzw. mit fehlerhaftem Treiber
+    $devices = @()
+    try { $devices = @(Get-CimInstance Win32_PnPEntity -Filter 'ConfigManagerErrorCode <> 0' -ErrorAction Stop) } catch { Write-TaskLog ("Geräteliste nicht lesbar: {0}" -f $_.Exception.Message) }
+    $missing = @(); $faulty = @(); $disabled = @()
+    foreach ($dev in $devices) {
+        $code = [int]$dev.ConfigManagerErrorCode
+        if ($code -eq 45) { continue }
+        $name = if ($dev.Name) { [string]$dev.Name } else { 'Unbekanntes Gerät' }
+        $hw = [string]$dev.PNPDeviceID; $idText = ''
+        $ids = [regex]::Match($hw, '(?i)(VEN|VID)_([0-9A-F]{4})&(DEV|PID)_([0-9A-F]{4})')
+        if ($ids.Success) { $maker = [string]$script:HardwareVendorIds[$ids.Groups[2].Value.ToUpperInvariant()]; $idText = ' [{0}{1}]' -f $ids.Value.ToUpperInvariant(), $(if ($maker) { " = $maker" } else { '' }) }
+        elseif ($hw -match '^(ACPI|HID)\\([^\\]+)') { $idText = ' [{0}\{1}]' -f $Matches[1], $Matches[2] }
+        $entry = [pscustomobject]@{ Name = $name; Class = [string]$dev.PNPClass; Code = $code; Text = [string]$script:DeviceProblemTexts[$code]; Id = $idText }
+        if ($code -eq 22) { $disabled += $entry }
+        elseif ($code -in 1, 18, 28 -or -not $dev.PNPClass) { $missing += $entry }
+        else { $faulty += $entry }
+    }
+    foreach ($e in $missing) { & $finding ("Kein Treiber: {0}{1} (Code {2}: {3})" -f $e.Name, $e.Id, $e.Code, $e.Text) }
+    foreach ($e in $faulty) { & $finding ("Gerät mit Treiberfehler: {0} ({1}){2} – Code {3}: {4}" -f $e.Name, $e.Class, $e.Id, $e.Code, $e.Text) }
+    foreach ($e in $disabled) { Write-TaskLog ("Gerät deaktiviert (vom Benutzer bzw. Hersteller): {0}" -f $e.Name) }
+    if (-not ($missing.Count + $faulty.Count)) { & $finding 'Alle Geräte haben einen funktionierenden Treiber (keine Fehlercodes im Geräte-Manager).' }
+    $basicDisplay = @()
+    if (-not $safeMode) { try { $basicDisplay = @(Get-CimInstance Win32_VideoController -ErrorAction Stop | Where-Object { [string]$_.Name -match '(?i)Basic Display|Basisanzeige|Standard-?VGA' } | ForEach-Object { [string]$_.Name }) } catch {} }
+    if ($basicDisplay.Count) { & $finding ("Grafik läuft nur mit dem Windows-Standardtreiber ({0}) – der richtige Grafiktreiber fehlt." -f ($basicDisplay -join ', ')) }
+
+    # ---- 3. Installierte Treiber (wichtige Klassen), Alter und Signatur
+    $signed = @()
+    try { $signed = @(Get-CimInstance Win32_PnPSignedDriver -ErrorAction Stop | Where-Object { $_.DeviceName }) } catch { Write-TaskLog ("Treiberliste nicht lesbar: {0}" -f $_.Exception.Message) }
+    $important = @{ 'DISPLAY' = 'Grafik'; 'NET' = 'Netzwerk/WLAN'; 'MEDIA' = 'Audio'; 'SCSIADAPTER' = 'Speicher-Controller'; 'HDC' = 'Speicher-Controller'; 'BLUETOOTH' = 'Bluetooth' }
+    $oldDrivers = @()
+    $driverLines = [ordered]@{}   # gleiche Zeilen nur einmal mit Anzahl (4x "Bluetooth Device")
+    foreach ($drv in ($signed | Where-Object { $important.ContainsKey(([string]$_.DeviceClass).ToUpperInvariant()) } | Sort-Object DeviceClass, DeviceName)) {
+        if ([string]$drv.DeviceName -match '(?i)WAN Miniport|Hyper-V|Virtual|Kernel Debug|Teredo|ISATAP|Personal Area|RAS Async|Remote NDIS|Wi-Fi Direct|Bluetooth Device \(RFCOMM') { continue }
+        $date = $drv.DriverDate; $provider = [string]$drv.DriverProviderName
+        $driverLine = ("Treiber {0}: {1} – Version {2} vom {3} ({4})" -f $important[([string]$drv.DeviceClass).ToUpperInvariant()], $drv.DeviceName, $drv.DriverVersion, $(if ($date) { $date.ToString('dd.MM.yyyy') } else { '?' }), $provider)
+        if ($driverLines.Contains($driverLine)) { $driverLines[$driverLine]++; continue }; $driverLines[$driverLine] = 1
+        if ($date -and $date.Year -ge 2000 -and $date -lt (Get-Date).AddYears(-5) -and $provider -notmatch '(?i)^Microsoft') { $oldDrivers += ('{0} ({1:yyyy})' -f $drv.DeviceName, $date) }
+    }
+    foreach ($entry in $driverLines.GetEnumerator()) { Write-TaskLog ($(if ($entry.Value -gt 1) { "{0} ({1}x)" -f $entry.Key, $entry.Value } else { $entry.Key })) }
+    $unsigned = @($signed | Where-Object { $_.IsSigned -eq $false } | ForEach-Object { '{0} ({1})' -f $_.DeviceName, $_.InfName } | Select-Object -Unique)
+    foreach ($u in $unsigned) { & $finding ("Treiber ohne gültige Signatur: {0}" -f $u) }
+
+    # ---- 4. Bluescreens: auslösender Treiber (BlueScreenView)
+    $crashes = @()
+    $bsv = Get-BlueScreenViewPath
+    $miniDir = Join-Path $env:WINDIR 'Minidump'
+    $dumpCount = @(Get-ChildItem -LiteralPath $miniDir -Filter '*.dmp' -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -ge (Get-Date).AddDays(-60) }).Count
+    if (-not $dumpCount) { & $finding 'Keine Bluescreen-Abbilder der letzten 60 Tage.' }
+    elseif (-not $bsv) { Write-TaskLog ("{0} Bluescreen-Abbild(er) vorhanden, BlueScreenView fehlt (Tools\BlueScreenView) – Treiber nicht ermittelbar." -f $dumpCount) }
+    else {
+        $crashes = @(Get-BlueScreenDrivers -DumpFolder $miniDir -ToolPath $bsv -Days 60)
+        if (-not $crashes.Count) { Write-TaskLog ("{0} Bluescreen-Abbild(er) vorhanden, aber von BlueScreenView nicht auswertbar." -f $dumpCount) }
+        foreach ($group in ($crashes | Group-Object Driver | Sort-Object Count -Descending)) {
+            $c = $group.Group[0]
+            $last = ($group.Group | Where-Object { $_.Time } | Sort-Object Time -Descending | Select-Object -First 1).Time
+            $what = @(@($c.Hint, $c.Description, $c.Company) | Where-Object { $_ } | Select-Object -Unique)
+            & $finding ("Bluescreen-Ursache laut Absturzabbild: {0} – {1}x, zuletzt {2}; {3}{4}" -f $(if ($group.Name) { $group.Name } else { 'unbekannt' }), $group.Count, $(if ($last) { $last.ToString('dd.MM.yyyy HH:mm') } else { '?' }), ((@($group.Group | ForEach-Object { ('{0} {1}' -f $_.Name, $_.Code).Trim() } | Select-Object -Unique)) -join ', '), $(if ($what.Count) { ' (' + ($what -join '; ') + ')' } else { '' }))
+        }
+    }
+    $thirdParty = @($crashes | Where-Object { $_.Driver -and [string]$_.Company -notmatch '(?i)microsoft' -and [string]$_.Hint -notmatch '^Windows-' } | Group-Object Driver)
+    foreach ($group in $thirdParty) {
+        $c = $group.Group[0]
+        $label = @(@($c.Hint, $c.Description) | Where-Object { $_ }) | Select-Object -First 1
+        $advice = if ([string]$c.Hint -match 'Virenschutz|Malwarebytes') { 'das Programm mit dem Entfernungstool des Herstellers deinstallieren bzw. neu installieren' } elseif ([string]$c.Hint -match 'Grafik') { 'Grafiktreiber mit DDU entfernen und aktuellen Treiber vom Hersteller installieren' } elseif ([string]$c.Hint -match 'Hardware-Tool|Anti-Cheat|Laufwerksemulation|Virtualisierung') { 'das zugehörige Programm aktualisieren oder deinstallieren' } else { 'Treiber vom Geräte- bzw. Chiphersteller aktualisieren oder neu installieren' }
+        & $recommend 2 ("Bluescreens durch Treiber {0}{1} ({2}x in 60 Tagen): {3}." -f $group.Name, $(if ($label) { " ($label)" } else { '' }), $group.Count, $advice)
+    }
+    if ($crashes.Count -and -not $thirdParty.Count) { & $recommend 3 ("Bluescreens ({0}x in 60 Tagen) ohne eindeutigen Fremdtreiber (gemeldet: {1}): Arbeitsspeicher testen, SMART prüfen, 'Windows reparieren', Treiber aktualisieren." -f $crashes.Count, ((@($crashes | ForEach-Object { $_.Driver } | Where-Object { $_ } | Select-Object -Unique)) -join ', ')) }
+
+    # ---- 5. Ereignisprotokoll (30 Tage): nicht geladene Treiber, Grafiktreiber-Neustarts
+    $since = (Get-Date).AddDays(-30)
+    $notLoaded = @{}
+    try {
+        foreach ($ev in @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 7026; StartTime = $since } -MaxEvents 200 -ErrorAction Stop)) {
+            foreach ($n in @(([string]$ev.Properties[0].Value) -split '[\r\n,]+' | ForEach-Object { $_.Trim() } | Where-Object { $_ })) { $notLoaded[$n] = 1 + [int]$notLoaded[$n] }
+        }
+    } catch {}
+    # 'dam' (Desktop Activity Moderator) lädt auf Desktop-PCs ohne Modern Standby nie – normal, nicht werten.
+    foreach ($n in @($notLoaded.Keys | Where-Object { $_ -in 'dam' })) { $notLoaded.Remove($n) }
+    $microsoftDrivers = @()
+    foreach ($n in @($notLoaded.Keys)) {
+        $company = ''
+        try { $image = [string](Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$n" -ErrorAction Stop).ImagePath; $clean = ($image -replace '^\\SystemRoot\\', '' -replace '^(?i)%systemroot%\\', '' -replace '^\\\?\?\\', '').Trim('"'); $file = if ($clean -match '^[A-Za-z]:\\') { $clean } else { Join-Path $env:WINDIR $clean.TrimStart('\') }; if (Test-Path -LiteralPath $file -PathType Leaf) { $company = [string](Get-Item -LiteralPath $file -Force).VersionInfo.CompanyName } } catch {}
+        if ($company -match '(?i)microsoft') { $microsoftDrivers += $n }
+        & $finding ("Starttreiber nicht geladen (Ereignis 7026): {0} – {1}x in 30 Tagen{2}" -f $n, $notLoaded[$n], $(if ($company -match '(?i)microsoft') { ' (Windows-Treiber, meist harmlos)' } elseif ($company) { " ($company)" } else { '' }))
+    }
+    foreach ($n in $microsoftDrivers) { $notLoaded.Remove($n) }
+    $pnpFail = @{}
+    try {
+        foreach ($ev in @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-PnP'; Id = 219; StartTime = $since } -MaxEvents 500 -ErrorAction Stop)) {
+            $m = [regex]::Match([string]$ev.Message, '\\Driver\\([^\s.,]+)'); $n = if ($m.Success) { $m.Groups[1].Value } else { 'unbekannt' }
+            $pnpFail[$n] = 1 + [int]$pnpFail[$n]
+        }
+    } catch {}
+    foreach ($n in $pnpFail.Keys) { & $finding ("Treiber {0} konnte für ein Gerät nicht geladen werden (Kernel-PnP 219): {1}x in 30 Tagen{2}" -f $n, $pnpFail[$n], $(if ($n -ieq 'WudfRd') { ' – meist harmlos (Windows-Treiberrahmen beim Start)' } else { '' })) }
+    $tdr = 0; try { $tdr = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 4101; StartTime = $since } -MaxEvents 200 -ErrorAction Stop).Count } catch {}
+    if ($tdr) { & $finding ("Grafiktreiber reagierte nicht mehr und wurde neu gestartet (Display 4101): {0}x in 30 Tagen" -f $tdr) }
+
+    # ---- 6. Treiberinstallationen (setupapi.dev.log, 30 Tage)
+    $setup = @(Get-SetupApiDriverEvents -Path (Join-Path $env:WINDIR 'INF\setupapi.dev.log') -Days 30)
+    $open = @(Get-OpenSetupApiFailures -Events $setup)
+    # 0x00000103 (ERROR_NO_MORE_ITEMS): Treiberpaket passt zu keinem vorhandenen Gerät – kein echter Fehler
+    # (Xbox-Treiber synthgpdriver/XboxSyntheticDeviceExt 13x bei jedem Xbox-App-Update).
+    $notApplicable = @($open | Where-Object { [string]$_.Code -match '(?i)^0x0*103$' })
+    if ($notApplicable.Count) { Write-TaskLog ("Treiberpakete ohne passendes Gerät (0x00000103, kein Fehler): {0}" -f ((@($notApplicable | ForEach-Object { $_.Label }) | Select-Object -Unique) -join '; ')) }
+    $open = @($open | Where-Object { [string]$_.Code -notmatch '(?i)^0x0*103$' })
+    foreach ($group in ($open | Group-Object Label | Select-Object -First 10)) {
+        $last = $group.Group | Sort-Object Time -Descending | Select-Object -First 1
+        & $finding ("Treiberinstallation fehlgeschlagen: {0} – {1}x, zuletzt {2:dd.MM.yyyy HH:mm}; {3}{4}" -f $group.Name, $group.Count, $last.Time, $last.Code, $(if ($last.CodeText) { " ($($last.CodeText))" } else { '' }))
+    }
+    $newDrivers = @($setup | Where-Object { $_.Status -eq 'OK' -and -not $_.Arrival })
+    if ($newDrivers.Count) {
+        Write-TaskLog ("Treiberinstallationen der letzten 30 Tage: {0}" -f $newDrivers.Count)
+        foreach ($i in ($newDrivers | Sort-Object Time -Descending | Select-Object -First 10)) { Write-TaskLog ("  {0:dd.MM.yyyy HH:mm} {1}{2}" -f $i.Time, $i.Label, $(if ($i.Inf) { " ($($i.Inf))" } else { '' })) }
+    }
+
+    # ---- 7. Windows Update: angebotene Treiber
+    $wuItems = @()
+    if ($safeMode) { Write-TaskLog 'Windows Update: im abgesicherten Modus nicht verfügbar – übersprungen.' }
+    else {
+        Write-TaskLog 'Suche bei Windows Update nach Treibern (Internetverbindung nötig, bis zu 5 Minuten) …'
+        try {
+            $wuItems = @(Invoke-WindowsUpdateDriverJob -TimeoutSeconds 300)
+            foreach ($w in $wuItems) { & $finding ("Treiber-Update bei Windows Update: {0} – {1}{2}, {3} MB" -f $w.Title, $w.Class, $(if ($w.Date) { ", Version vom $($w.Date)" } else { '' }), $w.SizeMB) }
+            if (-not $wuItems.Count) { & $finding 'Windows Update bietet keine weiteren Treiber an.' }
+            if ($script:LogPath) { [IO.File]::WriteAllText([IO.Path]::ChangeExtension($script:LogPath, '.treiber.json'), (ConvertTo-Json -InputObject @($wuItems | Select-Object Id, Title, Class, Provider, Date, SizeMB) -Depth 3), [Text.UTF8Encoding]::new($false)) }
+        } catch { Write-TaskLog ("Windows-Update-Suche nicht möglich: {0}" -f $_.Exception.Message) }
+    }
+
+    # ---- Empfehlungen
+    if (-not $safeMode) {
+        if ($basicDisplay.Count) { & $recommend 3 ("Grafiktreiber fehlt (Windows-Standardtreiber aktiv): Grafiktreiber über {0} installieren." -f $(if ($vendor.GpuTools.Count) { ($vendor.GpuTools -join ' bzw. ') } elseif ($vendor.Tool) { $vendor.Tool } else { 'die Supportseite des Herstellers' })) }
+        if ($missing.Count) { & $recommend 3 ("Treiber fehlen für {0} Gerät(e) ({1}): 'Treiber installieren (Windows Update)' bzw. {2}." -f $missing.Count, ((@($missing | ForEach-Object { $_.Name + $_.Id }) | Select-Object -First 3) -join '; '), $(if ($vendor.Tool) { $vendor.Tool } else { 'Supportseite des Herstellers' })) }
+        if ($faulty.Count) { & $recommend 3 ("{0} Gerät(e) mit Treiberfehler ({1}): Treiber neu installieren (Geräte-Manager: Gerät deinstallieren inkl. Treiber, neu starten) bzw. aktuellen Herstellertreiber installieren." -f $faulty.Count, ((@($faulty | ForEach-Object { '{0}, Code {1}' -f $_.Name, $_.Code }) | Select-Object -First 3) -join '; ')) }
+    }
+    if ($tdr -ge 3) { & $recommend 3 ("Grafiktreiber stürzt ab ({0}x in 30 Tagen neu gestartet): Grafiktreiber mit DDU entfernen und aktuellen Treiber installieren; Temperatur prüfen." -f $tdr) }
+    if ($unsigned.Count) { & $recommend 4 ("{0} Treiber nicht signiert ({1}): Herkunft prüfen, durch signierte Herstellertreiber ersetzen bzw. zugehöriges Programm entfernen." -f $unsigned.Count, ((@($unsigned) | Select-Object -First 3) -join '; ')) }
+    if ($open.Count) { & $recommend 4 ("Fehlgeschlagene Treiberinstallationen in 30 Tagen ({0}): betroffene Treiber vom Hersteller neu installieren (Details im Protokoll)." -f @($open | Group-Object Title).Count) }
+    $pnpReal = @($pnpFail.Keys | Where-Object { $_ -ine 'WudfRd' -and $pnpFail[$_] -ge 3 })
+    if ($pnpReal.Count) { & $recommend 4 ("Treiber wird wiederholt nicht geladen ({0}): zugehöriges Gerät/Programm prüfen, Treiber neu installieren." -f ($pnpReal -join ', ')) }
+    $notLoadedReal = @($notLoaded.Keys | Where-Object { $notLoaded[$_] -ge 3 })
+    if ($notLoadedReal.Count) { & $recommend 5 ("Starttreiber werden wiederholt nicht geladen ({0}): oft Rest eines deinstallierten Programms – zugehöriges Programm prüfen bzw. entfernen." -f ($notLoadedReal -join ', ')) }
+    if ($wuItems.Count) { & $recommend 4 ("{0} Treiber-Update(s) bei Windows Update verfügbar: Aufgabe 'Treiber installieren (Windows Update)'." -f $wuItems.Count) }
+    if ($oldDrivers.Count) { & $recommend 5 ("Sehr alte Treiber (älter als 5 Jahre): {0} – beim Gerätehersteller nach neueren Versionen sehen." -f ((@($oldDrivers) | Select-Object -First 4) -join '; ')) }
+    if ($vendor.Tool) { & $recommend 6 ("Treiber und BIOS aktuell halten: {0}{1}{2}." -f $vendor.Tool, $(if ($vendor.Url) { " (Support: $($vendor.Url))" } else { '' }), $(if ($vendor.Installed) { ' – ist installiert' } else { ' – ist nicht installiert' })) }
+    Complete-Recommendations -List $recommendations -NoneText 'Keine Treiberprobleme gefunden.'
+}
+
+function Invoke-DriverInstall {
+    param([string]$IdList)
+    $ids = @($IdList -split ',' | Where-Object { $_ })
+    if (-not $ids.Count) { throw 'Keine Treiber ausgewählt.' }
+    if (Test-SafeMode) { throw 'Im abgesicherten Modus kann Windows Update keine Treiber installieren. Normal starten und erneut versuchen.' }
+    Write-TaskLog ("Treiber installieren (Windows Update): {0} Treiber ausgewählt." -f $ids.Count)
+    New-SafetyRestorePoint -Description 'System-Service-Kit: vor Treiberinstallation' -EnableProtection:$EnableSystemProtection
+    Write-TaskLog 'Suche, Download und Installation über Windows Update (je nach Treiber 5–30 Minuten) …'
+    $items = @(Invoke-WindowsUpdateDriverJob -Ids $ids -Install -TimeoutSeconds 5400)
+    $selected = @($items | Where-Object { $ids -contains $_.Id })
+    $gone = @($ids | Where-Object { @($items | ForEach-Object { $_.Id }) -notcontains $_ })
+    if ($gone.Count) { Write-TaskLog ("{0} ausgewählte(r) Treiber wird von Windows Update nicht mehr angeboten (inzwischen installiert?)." -f $gone.Count) }
+    $reboot = $false
+    foreach ($item in $selected) {
+        Write-TaskLog ("Treiber-Installation: {0} – {1}" -f $item.Title, $item.Result)
+        if ([string]$item.Result -notmatch '^installiert') { Add-TaskIssue ("Treiber nicht installiert: {0} ({1})" -f $item.Title, $item.Result) }
+        if ($item.Reboot) { $reboot = $true }
+    }
+    if ($reboot) { Write-TaskLog 'Neustart erforderlich: Windows schließt die Treiberinstallation beim nächsten Neustart ab.' }
+}
+
+function Set-ShadowStorageLimit {
+    # Speicher für Wiederherstellungspunkte begrenzen. Die Zuordnung (ShadowStorage) existiert oft erst nach dem ersten Punkt.
+    param([int]$Percent = 2)
+    $drive = $env:SystemDrive.TrimEnd('\')
+    $vss = Get-WindowsToolPath 'vssadmin.exe'
+    $code = Invoke-NativeCommand $vss @('Resize', 'ShadowStorage', "/For=$drive", "/On=$drive", "/MaxSize=$Percent%") ("Speicher für Computerschutz auf $Percent % begrenzen") -NoIssue
+    if ($code -ne 0) {
+        try { $null = Invoke-CimMethod -ClassName Win32_ShadowStorage -MethodName Create -Arguments @{ Volume = "$drive\"; DiffVolume = "$drive\" } -ErrorAction Stop } catch {}
+        $code = Invoke-NativeCommand $vss @('Resize', 'ShadowStorage', "/For=$drive", "/On=$drive", "/MaxSize=$Percent%") ("Speicher für Computerschutz auf $Percent % begrenzen (2. Versuch)") -NoIssue
+    }
+    if ($code -eq 0) { Write-TaskLog ("Computerschutz: maximal {0} % von {1} für Wiederherstellungspunkte." -f $Percent, $drive) }
+    else { Add-TaskIssue ("Speichergrenze für Wiederherstellungspunkte konnte nicht auf {0} % gesetzt werden (vssadmin Code {1}). Manuell: Systemsteuerung > System > Computerschutz > Konfigurieren." -f $Percent, $code) }
+}
+
+function New-NamedRestorePoint {
+    param([string]$Description = 'RECOVERY')
+    $restoreKey = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore'
+    $previousFrequency = (Get-ItemProperty -LiteralPath $restoreKey -ErrorAction SilentlyContinue).SystemRestorePointCreationFrequency
+    try {
+        # Windows erlaubt normalerweise nur einen Punkt pro 24 Stunden – Sperre für diesen Aufruf aufheben.
+        Set-ItemProperty -LiteralPath $restoreKey -Name 'SystemRestorePointCreationFrequency' -Value 0 -Type DWord -ErrorAction Stop
+        $countBefore = @(Get-ComputerRestorePoint -ErrorAction SilentlyContinue).Count
+        $messages = @(Checkpoint-Computer -Description $Description -RestorePointType 'MODIFY_SETTINGS' -ErrorAction Stop 3>&1)
+        foreach ($message in $messages) { Write-TaskLog ("Hinweis Computerschutz: {0}" -f $message) }
+        $points = @(Get-ComputerRestorePoint -ErrorAction SilentlyContinue)
+        if ($points.Count -le $countBefore) { throw 'Windows hat keinen neuen Wiederherstellungspunkt gemeldet.' }
+        $latest = $points | Sort-Object SequenceNumber | Select-Object -Last 1
+        Write-TaskLog ("Wiederherstellungspunkt angelegt: {0} (Nr. {1}, {2:dd.MM.yyyy HH:mm})" -f $Description, $latest.SequenceNumber, [Management.ManagementDateTimeConverter]::ToDateTime($latest.CreationTime))
+        return $true
+    } catch {
+        Add-TaskIssue ("Wiederherstellungspunkt {0} konnte nicht angelegt werden: {1}" -f $Description, $_.Exception.Message)
+        return $false
+    } finally {
+        if ($null -eq $previousFrequency) { Remove-ItemProperty -LiteralPath $restoreKey -Name 'SystemRestorePointCreationFrequency' -ErrorAction SilentlyContinue }
+        else { Set-ItemProperty -LiteralPath $restoreKey -Name 'SystemRestorePointCreationFrequency' -Value $previousFrequency -Type DWord -ErrorAction SilentlyContinue }
+    }
+}
+
+function Invoke-SystemProtectionSetup {
+    # Computerschutz prüfen, auf Wunsch aktivieren (max. 2 %) und Wiederherstellungspunkt "RECOVERY" anlegen.
+    # Optionen (vom Menü abgefragt): enable = aktivieren, point = Punkt anlegen.
+    param([string]$Options)
+    $opts = @($Options -split ',' | Where-Object { $_ })
+    if (Test-SafeMode) { throw 'Im abgesicherten Modus kann Windows keine Wiederherstellungspunkte anlegen (Volumeschattenkopie-Dienst läuft nicht).' }
+    $state = Get-SystemProtectionState
+    $points = @(Get-ComputerRestorePoint -ErrorAction SilentlyContinue)
+    Write-TaskLog ("Computerschutz {0}: {1}; Wiederherstellungspunkte: {2}{3}" -f $state.Drive, $(if ($state.Enabled) { 'aktiv' } elseif ($state.BlockedByPolicy) { 'per Richtlinie gesperrt' } else { 'aus' }), $points.Count, $(if ($points.Count) { ', neuester ' + ([Management.ManagementDateTimeConverter]::ToDateTime(($points | Sort-Object SequenceNumber | Select-Object -Last 1).CreationTime)).ToString('dd.MM.yyyy HH:mm') } else { '' }))
+    if ($state.BlockedByPolicy) { throw 'Der Computerschutz ist per Gruppenrichtlinie gesperrt und kann nicht aktiviert werden.' }
+    $enabledNow = $false
+    if (-not $state.Enabled) {
+        if ($opts -notcontains 'enable') { Add-TaskIssue 'Computerschutz ist aus und bleibt aus (so gewählt): Windows legt keine Wiederherstellungspunkte an.'; return }
+        Enable-SystemProtection; $enabledNow = $true
+        if (-not (Get-SystemProtectionState).Enabled) { throw 'Computerschutz ließ sich nicht aktivieren.' }
+    }
+    if ($opts -contains 'point') { [void](New-NamedRestorePoint -Description 'RECOVERY') }
+    else { Write-TaskLog 'Kein Wiederherstellungspunkt angelegt (so gewählt).' }
+    if ($enabledNow) { Set-ShadowStorageLimit -Percent 2 }
+    [void](Invoke-NativeCommand (Get-WindowsToolPath 'vssadmin.exe') @('List', 'ShadowStorage', ('/For={0}' -f $env:SystemDrive.TrimEnd('\'))) 'Speicherbelegung Computerschutz' -NoIssue)
+}
+
+function Invoke-WlanProfiles {
+    # WLAN-Profile sichern bzw. zurückspielen – gleiche Ablage wie der WLAN-Profil-Manager auf dem Stick (.bat/.exe):
+    #   <Ablage>\<Computername>_<JJJJ-MM-TT_HH-mm>\*.xml   (Ablage = <Kunden-Termin>\WLAN-Profile, ohne Termin <Stick>\Datensicherung\WLAN-Profile)
+    # Option: 'backup' | 'restore' (+ ',delete' = Sicherung nach vollständigem Import löschen). Kennwörter stehen im Klartext in den XML-Dateien
+    # und werden NIE ins Protokoll geschrieben (netsh meldet nur Profilnamen und Dateipfade).
+    param([Parameter(Mandatory=$true)][string]$Folder, [string]$Options)
+    $opts = @($Options -split ',' | Where-Object { $_ })
+    $netsh = Get-WindowsToolPath 'netsh.exe'
+    if ($opts -contains 'backup') {
+        $target = Join-Path $Folder ('{0}_{1:yyyy-MM-dd_HH-mm}' -f $env:COMPUTERNAME, (Get-Date))
+        try { New-Item -ItemType Directory -Path $target -Force -ErrorAction Stop | Out-Null } catch { throw "Ordner kann nicht angelegt werden (Stick schreibgeschützt?): $target – $($_.Exception.Message)" }
+        Write-TaskLog "Sicherungsordner: $target"
+        $code = Invoke-NativeCommand $netsh @('wlan', 'export', 'profile', ('folder=' + $target), 'key=clear') 'netsh WLAN-Export' -NoIssue
+        $files = @(Get-ChildItem -LiteralPath $target -Filter '*.xml' -File -ErrorAction SilentlyContinue)
+        if (-not $files.Count) {
+            Remove-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue
+            Add-TaskIssue 'Keine WLAN-Profile gefunden (kein WLAN-Adapter, WLAN-Dienst aus oder keine gespeicherten Netze). Der leere Ordner wurde entfernt.'
+            return
+        }
+        if ($code -ne 0) { Add-TaskIssue "netsh meldete Code $code – Protokoll prüfen." }
+        Write-TaskLog ('WLAN-Profile gesichert: {0} ({1})' -f $files.Count, (($files | ForEach-Object { $_.BaseName -replace '^[^-]+-', '' }) -join ', '))
+        Write-TaskLog "Ablage: $target"
+        Write-TaskLog 'HINWEIS: Die Dateien enthalten die WLAN-Kennwörter im Klartext – nach dem Zurückspielen beim Kunden löschen (das Zurückspielen bietet es an).'
+        return
+    }
+    if (-not (Test-Path -LiteralPath $Folder -PathType Container)) { throw "Sicherungsordner nicht gefunden: $Folder" }
+    $files = @(Get-ChildItem -LiteralPath $Folder -Filter '*.xml' -File -ErrorAction SilentlyContinue)
+    if (-not $files.Count) { throw "Im Ordner liegen keine WLAN-Profile (*.xml): $Folder" }
+    Write-TaskLog ('Zurückspielen aus {0} ({1} Profil(e))' -f $Folder, $files.Count)
+    $interfaceCode = Invoke-NativeCommand $netsh @('wlan', 'show', 'interfaces') 'netsh WLAN-Schnittstellen' -NoIssue
+    $ok = 0; $failed = 0
+    foreach ($file in $files) {
+        $code = Invoke-NativeCommand $netsh @('wlan', 'add', 'profile', ('filename=' + $file.FullName), 'user=all') ('Import ' + $file.Name) -NoIssue
+        if ($code -eq 0) { $ok++ } else { $failed++ }
+    }
+    Write-TaskLog ('WLAN-Profile importiert: {0}, Fehler: {1}' -f $ok, $failed)
+    if ($failed) {
+        if (-not $ok -and $interfaceCode -ne 0) { Add-TaskIssue 'Keine WLAN-Schnittstelle gefunden: zuerst den WLAN-Treiber installieren bzw. den WLAN-Dienst starten und das Zurückspielen wiederholen. Die Sicherung bleibt erhalten.' }
+        else { Add-TaskIssue ('{0} WLAN-Profil(e) konnten nicht importiert werden – Meldungen im Protokoll beachten. Die Sicherung bleibt erhalten.' -f $failed) }
+        return
+    }
+    if ($opts -contains 'delete') {
+        try {
+            # Ältere Sicherungen lagen ohne Unterordner direkt in der Ablage: dann nur die XML-Dateien löschen.
+            if ((Split-Path -Leaf $Folder.TrimEnd('\')) -ieq 'WLAN-Profile') { $files | Remove-Item -Force -ErrorAction Stop }
+            else { Remove-Item -LiteralPath $Folder -Recurse -Force -ErrorAction Stop }
+            Write-TaskLog "WLAN-Profile: Sicherung gelöscht (Kennwörter im Klartext): $Folder"
+        } catch { Add-TaskIssue ('Sicherung konnte nicht gelöscht werden: {0} – bitte von Hand löschen (Kennwörter im Klartext).' -f $_.Exception.Message) }
+    } else { Write-TaskLog 'HINWEIS: Die Sicherung bleibt erhalten – sie enthält die WLAN-Kennwörter im Klartext.' }
+}
+
+function Invoke-WorkerTask {
+    Write-TaskLog ("System-Service-Kit v{0} – Aufgabe {1}" -f $script:KitVersion, $TaskId)
+    try {
+        switch ($TaskId) {
+            'system_diagnosis' { Invoke-SystemDiagnosis }
+            'performance_summary' { Invoke-PerformanceSummary }
+            'cleanup_user_temp' {
+                $user = Get-TaskUser
+                Write-TaskLog "Benutzerkonto: $($user.Name)"
+                Invoke-UserTempCleanup -User $user
+            }
+            'cleanup_windows_temp' { Invoke-WindowsTempCleanup -Options $Option }
+            'cleanup' { Invoke-CombinedCleanup -Options $Option }
+            'optimize_volumes' { Invoke-OptimizeInternalVolumes }
+            'repair_windows' { Invoke-SystemRepair }
+            'repair_update' { Invoke-WindowsUpdateRepair }
+            'backup_data' { Invoke-BackupUserData -SourceRoot $SourcePath -DestinationRoot $FolderPath -Customer $CustomerName -Profiles ([bool]$IncludeProfiles) -OneDrive ([bool]$IncludeOneDrive) -Drivers ([bool]$IncludeDrivers) }
+            'restore_data' { Invoke-RestoreUserData -BackupRoot $FolderPath -Profiles ([bool]$IncludeProfiles) -OneDrive ([bool]$IncludeOneDrive) }
+            'bitlocker_disable' { Invoke-DisableBitLocker }
+            'startup_analysis' { Invoke-StartupAnalysis }
+            'remove_update' { Invoke-RemoveCumulativeUpdate -PackageName $Option }
+            'pause_updates' { Invoke-PauseWindowsUpdate -Days ([int]$Option) }
+            'safemode_exit' { Invoke-ExitSafeMode -BootLog $Option }
+            'driver_check' { Invoke-DriverCheck }
+            'driver_install' { Invoke-DriverInstall -IdList $Option }
+            'system_protection' { Invoke-SystemProtectionSetup -Options $Option }
+            'wlan_profiles' { Invoke-WlanProfiles -Folder $FolderPath -Options $Option }
+            default { throw "Unbekannte Aufgabe: $TaskId" }
+        }
+        if ($script:TaskIssues.Count) { Write-TaskLog ("Aufgabe beendet mit {0} Warnung(en)." -f $script:TaskIssues.Count); return 2 }
+        Write-TaskLog 'Aufgabe beendet.'
+        return 0
+    } catch {
+        Write-TaskLog ("FEHLER: {0}" -f $_.Exception.Message)
+        return 1
+    }
+}
+
+# ---------------------------------------------------------------------------
+# Darstellung: scharfe Schrift (DPI-bewusst) und Anpassung an die Bildschirmauflösung
+# Alle Fenster sind in 96-dpi-Pixeln entworfen und werden vor dem Anzeigen einheitlich skaliert.
+# ---------------------------------------------------------------------------
+
+function Enable-DpiAwareness {
+    # Ohne diesen Aufruf rechnet Windows das Fenster bei 125/150 % Skalierung als Bitmap hoch -> unscharf.
+    if (-not ('SskDpi' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class SskDpi {
+    [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+}
+'@
+    }
+    try { [void][SskDpi]::SetProcessDPIAware() } catch {}
+}
+
+function Get-DisplayScale {
+    # Windows-Skalierung als Faktor (100 % = 1.0, 125 % = 1.25 …).
+    $graphics = [Drawing.Graphics]::FromHwnd([IntPtr]::Zero)
+    try { return [double]($graphics.DpiX / 96.0) } finally { $graphics.Dispose() }
+}
+
+function Get-FitScale {
+    # Größter Faktor, bei dem ein Fenster der Entwurfsgröße samt Rahmen in den Arbeitsbereich des aktuellen Bildschirms passt.
+    param([int]$DesignWidth,[int]$DesignHeight,[double]$MaxScale,[double]$Fill=0.94)
+    $workingArea = [Windows.Forms.Screen]::FromPoint([Windows.Forms.Cursor]::Position).WorkingArea
+    $border = [Windows.Forms.SystemInformation]::FrameBorderSize
+    $frameWidth = $border.Width * 2 + 4
+    $frameHeight = [Windows.Forms.SystemInformation]::CaptionHeight + $border.Height * 2 + 4
+    $scale = [Math]::Min(($workingArea.Width * $Fill - $frameWidth) / $DesignWidth, ($workingArea.Height * $Fill - $frameHeight) / $DesignHeight)
+    if ($MaxScale -gt 0) { $scale = [Math]::Min($scale, $MaxScale) }
+    return [Math]::Max(0.5, $scale)
+}
+
+function Set-FormScale {
+    # Skaliert Positionen, Größen und Schriften eines Fensters samt aller Steuerelemente um denselben Faktor.
+    param([Parameter(Mandatory=$true)][Windows.Forms.Form]$Form,[double]$Factor = 1.0)
+    if ($Factor -le 0) { $Factor = 1.0 }
+    $Form.AutoScaleMode = [Windows.Forms.AutoScaleMode]::None
+    $Form.MinimumSize = [Drawing.Size]::Empty
+    $controls = New-Object 'System.Collections.Generic.List[System.Windows.Forms.Control]'
+    $pending = New-Object 'System.Collections.Generic.Queue[System.Windows.Forms.Control]'
+    $pending.Enqueue($Form)
+    while ($pending.Count) { $control = $pending.Dequeue(); [void]$controls.Add($control); foreach ($child in $control.Controls) { $pending.Enqueue($child) } }
+    # Schriften zuerst alle merken (geerbte Schriften ändern sich sonst beim Setzen des Elternelements mit).
+    $fonts = @($controls | ForEach-Object { $_.Font })
+    for ($index = 0; $index -lt $controls.Count; $index++) {
+        $font = $fonts[$index]
+        $pixelSize = [float]([Math]::Max(6.0, $font.SizeInPoints * 96.0 / 72.0 * $Factor))
+        $controls[$index].Font = [Drawing.Font]::new($font.FontFamily, $pixelSize, $font.Style, [Drawing.GraphicsUnit]::Pixel)
+    }
+    $Form.Scale([Drawing.SizeF]::new([float]$Factor, [float]$Factor))
+}
+
+function Set-StageScale {
+    # Hauptfenster: Bühne (Entwurf 1280x860) mit allen Steuerelementen auf den Faktor setzen – aus den gemerkten Entwurfswerten.
+    param([double]$Factor)
+    $st = $script:Stage
+    if (-not $st -or $Factor -le 0) { return }
+    $panel = $st.Panel
+    $panel.SuspendLayout()
+    try {
+        foreach ($item in $st.Layout) {
+            $b = $item.Bounds; $c = $item.Control
+            $c.Bounds = [Drawing.Rectangle]::new([int][Math]::Round($b.X * $Factor), [int][Math]::Round($b.Y * $Factor), [int][Math]::Max(1, [Math]::Round($b.Width * $Factor)), [int][Math]::Max(1, [Math]::Round($b.Height * $Factor)))
+            $f = $item.Font
+            $c.Font = [Drawing.Font]::new($f.FontFamily, [float]([Math]::Max(6.0, $f.SizeInPoints * 96.0 / 72.0 * $Factor)), $f.Style, [Drawing.GraphicsUnit]::Pixel)
+        }
+        $panel.Size = [Drawing.Size]::new([int][Math]::Round(1280 * $Factor), [int][Math]::Round(860 * $Factor))
+        # Hintergrund einmal in Bühnengröße vorberechnen (schnelles Neuzeichnen der transparenten Menüpunkte beim Überfahren).
+        if ($script:ThemeImage) {
+            $scaled = [Drawing.Bitmap]::new($panel.Width, $panel.Height, [Drawing.Imaging.PixelFormat]::Format32bppPArgb)
+            $g = [Drawing.Graphics]::FromImage($scaled)
+            try { $g.InterpolationMode = [Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic; $g.PixelOffsetMode = [Drawing.Drawing2D.PixelOffsetMode]::HighQuality; $g.DrawImage($script:ThemeImage, 0, 0, $panel.Width, $panel.Height) } finally { $g.Dispose() }
+            $old = $st.Image
+            $panel.BackgroundImageLayout = 'None'; $panel.BackgroundImage = $scaled; $st.Image = $scaled
+            if ($old) { $old.Dispose() }
+        }
+        $st.Scale = $Factor
+    } finally { $panel.ResumeLayout() }
+}
+
+function Set-StagePosition {
+    # Bühne mittig im Fenster (Ränder in Hintergrundfarbe).
+    $st = $script:Stage; if (-not $st) { return }
+    $form = $st.Panel.Parent; if (-not $form) { return }
+    $cs = $form.ClientSize
+    $st.Panel.Location = [Drawing.Point]::new([int][Math]::Max(0, ($cs.Width - $st.Panel.Width) / 2), [int][Math]::Max(0, ($cs.Height - $st.Panel.Height) / 2))
+}
+
+function Update-StageLayout {
+    # Nach Größenänderung (Ziehen, Maximieren, Snap Layouts/Andocken): größter Faktor, der ins Fenster passt.
+    $st = $script:Stage; if (-not $st) { return }
+    $form = $st.Panel.Parent; if (-not $form -or $form.WindowState -eq [Windows.Forms.FormWindowState]::Minimized) { return }
+    $cs = $form.ClientSize
+    if ($cs.Width -lt 50 -or $cs.Height -lt 50) { return }
+    $factor = [Math]::Min($cs.Width / 1280.0, $cs.Height / 860.0)
+    if ([Math]::Abs($factor - $st.Scale) -gt 0.004) { Set-StageScale -Factor $factor }
+    Set-StagePosition
+}
+
+function Show-TextPrompt {
+    param([string]$Title,[string]$Prompt,[string]$DefaultValue='')
+    $dialog = [Windows.Forms.Form]::new()
+    $dialog.Text = $Title; $dialog.StartPosition = 'CenterParent'; $dialog.FormBorderStyle = 'FixedDialog'
+    $dialog.MaximizeBox = $false; $dialog.MinimizeBox = $false; $dialog.ClientSize = [Drawing.Size]::new(430,145)
+    $label = [Windows.Forms.Label]::new(); $label.Text = $Prompt; $label.Location = [Drawing.Point]::new(14,14); $label.Size = [Drawing.Size]::new(400,38)
+    $box = [Windows.Forms.TextBox]::new(); $box.Location = [Drawing.Point]::new(14,58); $box.Size = [Drawing.Size]::new(400,24); $box.Text = $DefaultValue
+    $ok = [Windows.Forms.Button]::new(); $ok.Text = 'OK'; $ok.DialogResult = [Windows.Forms.DialogResult]::OK; $ok.Location = [Drawing.Point]::new(230,98); $ok.Size = [Drawing.Size]::new(85,30)
+    $cancel = [Windows.Forms.Button]::new(); $cancel.Text = 'Abbrechen'; $cancel.DialogResult = [Windows.Forms.DialogResult]::Cancel; $cancel.Location = [Drawing.Point]::new(325,98); $cancel.Size = [Drawing.Size]::new(90,30)
+    $dialog.Controls.AddRange(@($label,$box,$ok,$cancel)); $dialog.AcceptButton = $ok; $dialog.CancelButton = $cancel
+    Set-FormScale -Form $dialog -Factor $script:DialogScale
+    $result = $dialog.ShowDialog($script:MainForm)
+    $value = if ($result -eq [Windows.Forms.DialogResult]::OK) { $box.Text } else { $null }
+    $dialog.Dispose()
+    return $value
+}
+
+function Show-FolderPicker {
+    param([string]$Description,[string]$SelectedPath,[bool]$CreateNewFolder=$true)
+    $dialog = [Windows.Forms.FolderBrowserDialog]::new()
+    $dialog.Description = $Description; $dialog.ShowNewFolderButton = $CreateNewFolder
+    if ($SelectedPath -and (Test-Path -LiteralPath $SelectedPath -PathType Container)) { $dialog.SelectedPath = $SelectedPath }
+    $owner = if ($script:Tw -and $script:Tw.Form -and -not $script:Tw.Form.IsDisposed -and $script:Tw.Form.Visible) { $script:Tw.Form } else { $script:MainForm }
+    $result = $dialog.ShowDialog($owner)
+    $path = if ($result -eq [Windows.Forms.DialogResult]::OK) { $dialog.SelectedPath } else { $null }
+    $dialog.Dispose()
+    return $path
+}
+
+# ---------------------------------------------------------------------------
+# Ablage wie beim WinLiveStick: <Stick-Datenpartition>\Berichte-Logs\<Kunde>\<Datum_Uhrzeit Gerät>\{Abschlussbericht_*, Logs_*}
+# Ohne Stick: Dokumente\System-Service-Kit\Berichte-Logs. Kundenname wird geprüft (übernehmen oder neuer Name).
+# ---------------------------------------------------------------------------
+
+function Get-KitReportsBase {
+    $root = Get-RegistryBackupRoot
+    if ($root.TrimEnd('\') -ieq $env:SystemDrive) { return (Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::MyDocuments)) 'System-Service-Kit\Berichte-Logs') }
+    return (Join-Path $root 'Berichte-Logs')
+}
+
+function ConvertTo-KitFolderName {
+    param([string]$Name)
+    $n = (([string]$Name) -replace '[\\/:*?"<>|\x00-\x1F]+','_').Trim().Trim('.')
+    if ($n.Length -gt 60) { $n = $n.Substring(0,60).Trim() }
+    return $n
+}
+
+function Get-KitStateSnapshot {
+    # Messwerte für den Vorher-nachher-Vergleich im Sitzungsbericht: freier Speicher auf dem Systemlaufwerk, aktive Autostart-Einträge.
+    $free = $null; $autostart = $null
+    try { $free = [int64]([IO.DriveInfo]::new($env:SystemDrive)).AvailableFreeSpace } catch {}
+    try {
+        $sid = if ($script:InteractiveUser) { $script:InteractiveUser.Sid } else { $null }
+        $userProfile = if ($script:InteractiveUser -and $script:InteractiveUser.PSObject.Properties['ProfilePath']) { $script:InteractiveUser.ProfilePath } else { $env:USERPROFILE }
+        $autostart = @(Get-AutostartEntries -UserSid $sid -UserProfile $userProfile | Where-Object { $_.Enabled }).Count
+    } catch {}
+    return [pscustomobject]@{ Time = Get-Date; FreeBytes = $free; Autostart = $autostart }
+}
+
+function Get-KitBeforeAfterRows {
+    # Zeilen "Vorher / jetzt" für den Bericht; nur deutliche Änderungen (Speicher >= 0,5 GB, Autostart anders).
+    $rows = @()
+    if (-not $script:Baseline) { return $rows }
+    $now = Get-KitStateSnapshot
+    if ($null -ne $script:Baseline.FreeBytes -and $null -ne $now.FreeBytes) {
+        $diff = $now.FreeBytes - $script:Baseline.FreeBytes
+        if ([Math]::Abs($diff) -ge 512MB) { $rows += ,@(('Freier Speicher auf {0}' -f $env:SystemDrive), ('vorher {0:N1} GB – jetzt {1:N1} GB ({2}{3:N1} GB)' -f ($script:Baseline.FreeBytes / 1GB), ($now.FreeBytes / 1GB), $(if ($diff -ge 0) { '+' } else { '' }), ($diff / 1GB))) }
+    }
+    if ($null -ne $script:Baseline.Autostart -and $null -ne $now.Autostart -and $now.Autostart -ne $script:Baseline.Autostart) {
+        $rows += ,@('Programme im Autostart', ('vorher {0} – jetzt {1}' -f $script:Baseline.Autostart, $now.Autostart))
+    }
+    return $rows
+}
+
+function New-KitVisit {
+    param([string]$Customer,[string]$Folder)
+    $base = Get-KitReportsBase; $stamp = Get-Date -Format 'yyyy-MM-dd_HH-mm'; $device = ConvertTo-KitFolderName $env:COMPUTERNAME
+    $visitDir = Join-Path (Join-Path $base $Folder) ("$stamp $device").Trim()
+    if (Test-Path -LiteralPath $visitDir) { $stamp = Get-Date -Format 'yyyy-MM-dd_HH-mm-ss'; $visitDir = Join-Path (Join-Path $base $Folder) ("$stamp $device").Trim() }
+    $script:Visit = [pscustomobject]@{ Customer = $Customer; Device = $env:COMPUTERNAME; VisitDir = $visitDir; ReportDir = (Join-Path $visitDir "Abschlussbericht_$stamp"); LogDir = (Join-Path $visitDir "Logs_$stamp") }
+    New-Item -ItemType Directory -Path $script:Visit.ReportDir, $script:Visit.LogDir -Force | Out-Null
+    $script:ReportCustomer = $Customer
+}
+
+function Select-KitCustomerVisit {
+    # Kundennamen abfragen; existiert der Kundenordner schon: übernehmen (neuer Termin darin) oder anderen Namen eingeben.
+    $base = Get-KitReportsBase
+    $prompt = 'Kundenname / Auftragsnummer für dieses Gerät (Ablage in Berichte-Logs):'
+    while ($true) {
+        $name = Show-TextPrompt -Title 'Kunde' -Prompt $prompt
+        if ($null -eq $name -or -not $name.Trim()) { $name = 'Ohne Kundenname' }
+        $name = $name.Trim(); $folder = ConvertTo-KitFolderName $name
+        if (-not $folder) { $prompt = 'Bitte einen gültigen Namen eingeben (Buchstaben/Zahlen):'; continue }
+        $customerDir = Join-Path $base $folder
+        if (Test-Path -LiteralPath $customerDir -PathType Container) {
+            $visits = @(Get-ChildItem -LiteralPath $customerDir -Directory -ErrorAction SilentlyContinue | Sort-Object Name)
+            $last = if ($visits.Count) { $visits[-1].Name } else { '–' }
+            $answer = [Windows.Forms.MessageBox]::Show($script:MainForm, ("Den Kunden '{0}' gibt es bereits ({1} Termin(e), zuletzt: {2}).`r`n`r`nJa = Kunden übernehmen – neuer Termin-Ordner im vorhandenen Kundenordner`r`nNein = anderen Kundennamen eingeben" -f $folder, $visits.Count, $last), 'Kunde bereits vorhanden', 'YesNo', 'Question')
+            if ($answer -ne [Windows.Forms.DialogResult]::Yes) { $prompt = 'Anderen Kundennamen eingeben:'; continue }
+        }
+        break
+    }
+    New-KitVisit -Customer $name -Folder $folder
+}
+
+function Get-SessionReportDirectory {
+    if ($script:Visit) { return $script:Visit.ReportDir }
+    return (Get-KitReportsBase)
+}
+
+function Register-SessionTask {
+    param([string]$Task,[string]$Status,[string]$LogPath,[Nullable[int]]$ExitCode)
+    $record = [pscustomobject]@{
+        Task = $Task
+        StartedAt = Get-Date
+        FinishedAt = $null
+        Status = $Status
+        ExitCode = $ExitCode
+        LogPath = $LogPath
+    }
+    [void]$script:SessionTasks.Add($record)
+    return $record
+}
+
+function ConvertTo-ReportHtmlText {
+    param([AllowNull()][object]$Value)
+    if ($null -eq $Value) { return '' }
+    return [System.Net.WebUtility]::HtmlEncode([string]$Value)
+}
+
+# Protokollzeilen, die in die Zusammenfassung des Berichts übernommen werden (deutsches und englisches Windows).
+$script:ReportLinePatterns = @(
+    '^Ereignisse .+ \(7 Tage\): .+$',
+    '^Diagnose beendet\.',
+    '^(DISM|SFC|CHKDSK)\b.* beendet mit Code \d+\.',
+    '^(Windows Resource Protection|Der Windows-Ressourcenschutz)\b',
+    '^(Windows has scanned the file system|Windows hat das Dateisystem)',
+    '^BEFUND: CHKDSK hat Dateisystemfehler',
+    '^(No component store corruption detected|Es wurde keine Komponentenspeicherbeschädigung)',
+    '^(The component store is repairable|Der Komponentenspeicher kann repariert werden)',
+    '^(The component store cannot be repaired|Der Komponentenspeicher kann nicht repariert werden)',
+    '^(The restore operation completed successfully|Der Wiederherstellungsvorgang wurde erfolgreich)',
+    '^SMART:',
+    '^HINWEIS (Abo-Software|Zusatzsoftware):',
+    '^HINWEIS Problemtreiber:',
+    '^HINWEIS Intel-Prozessor:',
+    '^HINWEIS Intel-Prozessor Verdacht Schaden:',
+    '^TRIM-Anforderung für Laufwerk .+ abgeschlossen\.',
+    '^Defragmentierung für Laufwerk .+ abgeschlossen\.',
+    '^Optimierung für Laufwerk .+ fehlgeschlagen',
+    '^Bereinigung abgeschlossen',
+    '^Browser-Cache',
+    '^Miniaturansichten-Cache',
+    '^Komponentenspeicher bereinigt',
+    '^Setup-Reste',
+    '^Windows\.old (entfernt|übersprungen)',
+    '^Speicherabbilder',
+    '^Ruhezustand ausgeschaltet',
+    '^.+ ist geöffnet .+ Cache übersprungen',
+    '^Update-Download-Cache',
+    '^Übermittlungsoptimierung',
+    '^CPU-Verbraucher',
+    '^Autostart aktiv',
+    '^Prozess .+ MB RAM',
+    '^TRIM für Laufwerk .+ nicht unterstützt oder fehlgeschlagen:',
+    '^CPU .+: Auslastung',
+    '^Arbeitsspeicher frei:',
+    '^Laufwerk [A-Z]: .*GB frei',
+    '^Datenträger .+: .*Zustand',
+    '^Ereignisprotokoll .+ nicht lesbar/keine Treffer:',
+    '^Wiederherstellungspunkt',
+    '^Computerschutz',
+    '^WLAN-Profile (gesichert|importiert|: Sicherung gelöscht)',
+    '^Unerwartete Abschaltungen ohne Bluescreen:',
+    '^Hardwarefehler (WHEA|\(WHEA\))',
+    '^Grafiktreiber-Abstürze',
+    "^Warnungen 'Arbeitsspeicher knapp'",
+    '^CPU-Drosselung durch die Firmware',
+    '^Zeitüberschreitungen/Resets interner',
+    '^Programme ohne Reaktion',
+    '^Cache gesichert:',
+    '^Windows-Reparatur abgeschlossen\.',
+    '^Windows-Update-Reparatur abgeschlossen\.',
+    '^Benutzerkonto:',
+    '^Quelllaufwerk:',
+    '^Gefundene Benutzerprofile:',
+    '^Gesicherte Datenmenge:',
+    '^Zielkonto:',
+    '^Wiederhergestellt:',
+    '^Fehlerliste:',
+    '^BitLocker .+: Status',
+    '^Laufwerk .+ (ist bereits|wird bereits)',
+    '^Windows setzt die vollständige Entschlüsselung',
+    '^BEFUND:',
+    '^EMPFEHLUNG',
+    '^Registry-Sicherungspunkt angelegt',
+    '^Update entfernt\.',
+    '^Windows Update pausiert',
+    '^Pause für Windows Update',
+    '^Abgesicherter Modus',
+    '^Startprotokollierung',
+    '^DISM RestoreHealth im 2\. Versuch',
+    '^Treiber-Installation:',
+    '^Neustart erforderlich',
+    '^Kein Wiederherstellungspunkt angelegt',
+    '^Treiberquelle des Herstellers',
+    '^(WARNUNG|FEHLER|Startfehler):'
+)
+
+function Get-ReportResultLines {
+    param([AllowEmptyString()][string]$LogText)
+    $resultLines = New-Object 'System.Collections.Generic.List[string]'
+    $robocopyCodes = New-Object 'System.Collections.Generic.List[int]'
+    foreach ($line in ($LogText -split "`r?`n")) {
+        $result = [regex]::Replace($line,'^\[\d{2}:\d{2}:\d{2}\]\s*','').Trim()
+        if ([string]::IsNullOrWhiteSpace($result)) { continue }
+        if ($result -match '(?i)^(fortschritt|starte):\s' -or $result -match '(?i)^aufgabe\s+(gestartet|beendet)\b') { continue }
+        if ($result -match '(?i)\b(Warnung|Fehler|Information)\s+Microsoft-Windows-[^:]+\s+ID\s+\d+:') { continue }
+
+        if ($result -match '^Robocopy beendet mit Code (\d+)\.') { [void]$robocopyCodes.Add([int]$Matches[1]); continue }
+        if ($result -match '^Robocopy meldete Rückgabecode \d+\.') { continue }
+        if ($result -like 'Bereinigt: *') { continue }
+        if ($result -match '^(.+?): (\d+) Dateien \((.+?)\) entfernt, ([\d.,]+) MB frei geworden; (\d+) übersprungen') {
+            if ($Matches[2] -eq '0') { continue }
+            $result = "$($Matches[1]): $($Matches[2]) Dateien entfernt, $($Matches[4]) MB frei; übersprungen: $($Matches[5])."
+            [void]$resultLines.Add($result); continue
+        }
+        foreach ($pattern in $script:ReportLinePatterns) {
+            if ($result -match $pattern) { [void]$resultLines.Add($result); break }
+        }
+    }
+    if ($robocopyCodes.Count) {
+        $failedCount = @($robocopyCodes | Where-Object { $_ -ge 8 }).Count
+        if ($failedCount) { [void]$resultLines.Add("Robocopy: $($robocopyCodes.Count) Kopiervorgänge; $failedCount mit Fehlercode.") }
+        else { [void]$resultLines.Add("Robocopy: $($robocopyCodes.Count) Kopiervorgänge ohne Fehlercode.") }
+    }
+    return @($resultLines | Select-Object -Unique)
+}
+function Resolve-HardwareVendor {
+    # RAM-Module melden den Hersteller oft nur als JEDEC-Code (z. B. 80CE000080CE = Samsung).
+    param([string]$Value)
+    if (-not $Value) { return $Value }
+    $codes = [ordered]@{ '80CE'='Samsung'; 'CE00'='Samsung'; '80AD'='SK hynix'; 'AD00'='SK hynix'; '802C'='Micron'; '2C00'='Micron'; '859B'='Crucial'; '9B05'='Crucial'; '0198'='Kingston'; '9801'='Kingston'; '04CB'='ADATA'; 'CB04'='ADATA'; '029E'='Corsair'; '9E02'='Corsair'; '04CD'='G.Skill'; 'CD04'='G.Skill'; '0443'='Ramaxel'; '4304'='Ramaxel'; '8551'='Qimonda'; '80A6'='Transcend'; '014F'='Transcend' }
+    $compact = ($Value -replace '\s','').ToUpperInvariant()
+    if ($compact -match '^[0-9A-F]{4,}$') { foreach ($code in $codes.Keys) { if ($compact.StartsWith($code)) { return $codes[$code] } } }
+    return $Value
+}
+
+function Get-VendorFromModel {
+    # Datenträger melden den Hersteller selten; aus dem Modellnamen ableiten.
+    param([string]$Model)
+    $patterns = [ordered]@{ 'Samsung'='(?i)samsung|^MZ'; 'SK hynix'='(?i)hynix|^HF[MS]|^BC\d{3}'; 'SanDisk'='(?i)sandisk|^SD[SA]'; 'Western Digital'='(?i)^WDC|^WD[ \d]|western digital'; 'Seagate'='(?i)seagate|^ST\d'; 'Crucial'='(?i)crucial|^CT\d'; 'Micron'='(?i)micron|^MTFD'; 'Kingston'='(?i)kingston|^SA400|^SKC|^SNV'; 'Toshiba/Kioxia'='(?i)toshiba|kioxia|^KBG|^THNSN'; 'Intel'='(?i)intel|^SSDPE|^SSDSC'; 'Hitachi/HGST'='(?i)hitachi|hgst|^HTS|^HDS'; 'ADATA'='(?i)adata|^ASU|^SX\d'; 'Transcend'='(?i)transcend|^TS\d'; 'Lexar'='(?i)lexar'; 'Intenso'='(?i)intenso'; 'Verbatim'='(?i)verbatim'; 'Corsair'='(?i)corsair'; 'PNY'='(?i)^PNY' }
+    foreach ($vendor in $patterns.Keys) { if ($Model -match $patterns[$vendor]) { return $vendor } }
+    return 'Hersteller nicht ermittelt'
+}
+
+function Get-SystemReportInfo {
+    $computer = $null; $os = $null; $cpu = @(); $board = $null; $memory = @(); $physicalDisks = @(); $legacyDisks = @(); $video = @()
+    try { $computer = Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop } catch {}
+    try { $os = Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop } catch {}
+    try { $cpu = @(Get-CimInstance -ClassName Win32_Processor -ErrorAction Stop | ForEach-Object { [string]$_.Name } | Where-Object { $_ } | Select-Object -Unique) } catch {}
+    try { $board = Get-CimInstance -ClassName Win32_BaseBoard -ErrorAction Stop | Select-Object -First 1 } catch {}
+    try { $memory = @(Get-CimInstance -ClassName Win32_PhysicalMemory -ErrorAction Stop) } catch {}
+    # Nur im Gerät verbaute Datenträger: USB-Sticks/-Platten (auch der Service-Stick), Speicherkarten und virtuelle Platten weglassen.
+    try { $physicalDisks = @(Get-PhysicalDisk -ErrorAction Stop | Where-Object { [string]$_.BusType -notin $script:ExternalBusTypes }) } catch {}
+    if (-not $physicalDisks.Count) { try { $legacyDisks = @(Get-CimInstance -ClassName Win32_DiskDrive -ErrorAction Stop | Where-Object { [string]$_.InterfaceType -ne 'USB' -and [string]$_.PNPDeviceID -notmatch '(?i)^USBSTOR' -and [string]$_.MediaType -notmatch '(?i)removable|external' }) } catch {} }
+    try { $video = @(Get-CimInstance -ClassName Win32_VideoController -ErrorAction Stop | ForEach-Object { [string]$_.Name } | Where-Object { $_ } | Select-Object -Unique) } catch {}
+
+    $edition = if ($os -and $os.Caption) { ([string]$os.Caption -replace '^Microsoft\s+','').Trim() } else { 'Nicht ermittelbar' }
+    $displayVersion = ''; $numericBuild = if ($os -and $os.BuildNumber) { [string]$os.BuildNumber } else { '' }
+    try {
+        $windowsVersion = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction Stop
+        if ($windowsVersion.DisplayVersion) { $displayVersion = [string]$windowsVersion.DisplayVersion }
+        elseif ($windowsVersion.ReleaseId) { $displayVersion = [string]$windowsVersion.ReleaseId }
+        if ($windowsVersion.CurrentBuild) { $numericBuild = [string]$windowsVersion.CurrentBuild }
+    } catch {}
+    $windowsText = $edition
+    if ($displayVersion) { $windowsText += " – Version $displayVersion" }
+    if ($numericBuild) { $windowsText += " (Build $numericBuild)" }
+
+    $chassis = @()
+    try { $chassis = @(Get-CimInstance -ClassName Win32_SystemEnclosure -ErrorAction Stop | ForEach-Object { $_.ChassisTypes } | ForEach-Object { [int]$_ }) } catch {}
+    $isNotebook = ($computer -and [int]$computer.PCSystemType -eq 2) -or (@($chassis | Where-Object { $_ -in @(8,9,10,14,30,31,32) }).Count -gt 0)
+    $manufacturer = if ($computer -and $computer.Manufacturer) { [string]$computer.Manufacturer } else { 'Hersteller nicht ermittelt' }
+    $model = if ($computer -and $computer.Model) { [string]$computer.Model } else { 'Modell nicht ermittelt' }
+    # Eigenbau-PCs melden Platzhalter ("System manufacturer", "To be filled by O.E.M.") -> Mainboard nennen.
+    $placeholder = '(?i)^(system manufacturer|system product name|to be filled by o\.?e\.?m\.?|default string|o\.?e\.?m\.?|not applicable|none|x\.x|.*serial number.*)$'
+    if (($manufacturer -match $placeholder -or $model -match $placeholder) -and $board -and $board.Product) {
+        $boardMaker = ([string]$board.Manufacturer -replace '(?i)ASUSTeK COMPUTER INC\.?','ASUS' -replace '(?i)Micro-Star International Co\.?,? ?Ltd\.?','MSI' -replace '(?i)Gigabyte Technology Co\.?,? ?Ltd\.?','Gigabyte' -replace '(?i)ASRock.*','ASRock').Trim()
+        $deviceText = if ($isNotebook) { "Notebook – $boardMaker $([string]$board.Product)" } else { "Eigenbau-PC – Mainboard $boardMaker $([string]$board.Product)" }
+    } else {
+        $deviceText = if ($isNotebook) { "Notebook – $manufacturer $model" } else { "Desktop/Workstation – $manufacturer $model" }
+    }
+
+    $cpuText = if ($cpu.Count) { $cpu -join '; ' } else { 'Nicht ermittelt' }
+    $boardParts = @(); if ($board -and $board.Manufacturer) { $boardParts += [string]$board.Manufacturer }; if ($board -and $board.Product) { $boardParts += [string]$board.Product }
+    $boardText = if ($boardParts.Count) { $boardParts -join ' – ' } else { 'Nicht ermittelt' }
+
+    $ramManufacturers = @($memory | ForEach-Object { Resolve-HardwareVendor ([string]$_.Manufacturer) } | Where-Object { $_ -and $_ -notmatch '^(Unknown|Not Specified|Unbekannt)$' } | Select-Object -Unique)
+    $ramCapacity = 0.0; foreach ($module in $memory) { if ($module.Capacity) { $ramCapacity += [double]$module.Capacity } }
+    $ramSpeeds = @($memory | ForEach-Object { if ($_.ConfiguredClockSpeed) { [string]$_.ConfiguredClockSpeed } elseif ($_.Speed) { [string]$_.Speed } } | Where-Object { $_ } | Select-Object -Unique)
+    $ramTextParts = @(); if ($ramManufacturers.Count) { $ramTextParts += ($ramManufacturers -join ', ') } else { $ramTextParts += 'Hersteller nicht ermittelt' }
+    if ($ramCapacity -gt 0) { $ramTextParts += ('{0:N0} GB gesamt' -f ($ramCapacity / 1GB)) } else { $ramTextParts += 'Größe nicht ermittelt' }
+    if ($ramSpeeds.Count) { $ramTextParts += (($ramSpeeds | ForEach-Object { "$_ MHz" }) -join ', ') } else { $ramTextParts += 'Taktung nicht ermittelt' }
+    $ramText = $ramTextParts -join ' · '
+
+    $diskLines = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($disk in $physicalDisks) {
+        $diskModel = if ($disk.FriendlyName) { [string]$disk.FriendlyName } elseif ($disk.Model) { [string]$disk.Model } else { 'Modell nicht ermittelt' }
+        $diskMaker = if ($disk.Manufacturer -and [string]$disk.Manufacturer -notmatch '^(Unknown|Not Specified|Unbekannt|\(Standard.*)$') { Resolve-HardwareVendor ([string]$disk.Manufacturer) } else { Get-VendorFromModel $diskModel }
+        $media = [string]$disk.MediaType
+        if ($media -eq 'Unspecified' -or -not $media) { if ($diskModel -match '(?i)NVMe' -or [string]$disk.BusType -eq 'NVMe') { $media='SSD (NVMe)' } elseif ($diskModel -match '(?i)\bSSD\b') { $media='SSD' } elseif ($diskModel -match '(?i)\bHDD\b|Hard Disk') { $media='HDD' } else { $media='Art nicht ermittelt' } }
+        elseif ($media -eq 'SSD' -and [string]$disk.BusType -eq 'NVMe') { $media='SSD (NVMe)' }
+        $diskSize = if ($disk.Size -and [double]$disk.Size -gt 0) { '{0:N0} GB' -f ([double]$disk.Size / 1GB) } else { 'Größe nicht ermittelt' }
+        [void]$diskLines.Add("$diskSize · $media · $diskMaker · $diskModel")
+    }
+    foreach ($disk in $legacyDisks) {
+        $diskModel = if ($disk.Model) { [string]$disk.Model } else { 'Modell nicht ermittelt' }; $diskMaker = if ($disk.Manufacturer -and [string]$disk.Manufacturer -notmatch '^\(Standard') { [string]$disk.Manufacturer } else { Get-VendorFromModel $diskModel }
+        $media = if ($diskModel -match '(?i)NVMe') { 'SSD (NVMe)' } elseif ($diskModel -match '(?i)\bSSD\b') { 'SSD' } elseif ($diskModel -match '(?i)\bHDD\b|Hard Disk') { 'HDD' } else { 'Art nicht ermittelt' }
+        $diskSize = if ($disk.Size -and [double]$disk.Size -gt 0) { '{0:N0} GB' -f ([double]$disk.Size / 1GB) } else { 'Größe nicht ermittelt' }
+        [void]$diskLines.Add("$diskSize · $media · $diskMaker · $diskModel")
+    }
+    # Zeilenumbruch je Datenträger/Grafikkarte (im Bericht als <br> dargestellt).
+    $diskText = if ($diskLines.Count) { $diskLines -join "`n" } else { 'Nicht ermittelt' }
+    $gpuText = if ($video.Count) { $video -join "`n" } else { 'Nicht ermittelt' }
+    return [pscustomobject]@{Device=$deviceText;Windows=$windowsText;CPU=$cpuText;Mainboard=$boardText;RAM=$ramText;Drives=$diskText;Graphics=$gpuText}
+}
+
+function Get-SubscriptionCustomerNotes {
+    # Kundentexte zu "HINWEIS Zusatzsoftware: <Name> [Kategorie]" (gleiche Funktion in WinLiveStick und System-Service-Kit;
+    # alte Protokolle mit "HINWEIS Abo-Software:" werden ebenso gelesen).
+    param([AllowEmptyString()][string]$LogText)
+    if (-not $LogText) { return @() }
+    $found = @([regex]::Matches($LogText, 'HINWEIS (?:Abo-Software|Zusatzsoftware): ([^\r\n]+?) \[(Sicherheit|Optimierung|PUP|Veraltet|Werbe-App|Herstellerbeigabe|Testversion)\]') | ForEach-Object { [pscustomobject]@{ Name = $_.Groups[1].Value.Trim(); Category = $_.Groups[2].Value } })
+    $byCat = { param($c) @($found | Where-Object { $_.Category -eq $c } | ForEach-Object { $_.Name } | Select-Object -Unique) }
+    $notes = @()
+    $security = @(& $byCat 'Sicherheit')
+    if ($security.Count) {
+        $text = 'Auf dem PC ist zusätzliche Sicherheitssoftware installiert ({0}). Solche Programme werden meist als Abo mit automatischer Verlängerung verkauft. Windows enthält mit Microsoft Defender bereits einen guten, kostenlosen Virenschutz. Bitte prüfen Sie Ihre Abbuchungen (Konto/Kreditkarte) und kündigen Sie nicht benötigte Abos beim Anbieter – das Deinstallieren allein beendet ein Abo nicht. Auf Wunsch entfernen wir das Programm.' -f ($security -join ', ')
+        if (@($security | Where-Object { $_ -match '(?i)Kaspersky' }).Count) { $text += ' Für Kaspersky-Produkte besteht seit 2022 eine Warnung des Bundesamts für Sicherheit in der Informationstechnik (BSI).' }
+        if (@($security | ForEach-Object { ($_ -split '\s+')[0].ToLowerInvariant() } | Select-Object -Unique).Count -gt 1) { $text += ' Mehrere Sicherheitsprogramme gleichzeitig bremsen den PC und können sich gegenseitig stören.' }
+        $notes += $text
+    }
+    $tuning = @(& $byCat 'Optimierung')
+    if ($tuning.Count) { $notes += ('Es sind Optimierungs- bzw. Treiber-Update-Programme installiert ({0}). Sie bringen in der Regel keinen spürbaren Nutzen, melden oft übertrieben viele Probleme und werden meist als Abo verkauft. Windows erledigt Pflege und Treiber-Updates selbst.' -f ($tuning -join ', ')) }
+    $pup = @(& $byCat 'PUP')
+    if ($pup.Count) { $notes += ('Es sind Programme installiert, die häufig unbemerkt zusammen mit Gratis-Software auf den PC gelangen ({0}). Sie zeigen oft Werbung, verändern Browser-Einstellungen oder bremsen den PC. Wenn Sie sie nicht bewusst nutzen, sollten sie entfernt werden.' -f ($pup -join ', ')) }
+    $trial = @(& $byCat 'Testversion')
+    if ($trial.Count) { $notes += ('Es sind vorinstallierte Testversionen bzw. Angebote installiert ({0}). Sie laufen nach einiger Zeit ab oder gehen in ein kostenpflichtiges Abo über. Wenn Sie sie nicht bewusst nutzen, entfernen wir sie gern.' -f ($trial -join ', ')) }
+    $bloat = @(@(& $byCat 'Werbe-App') + @(& $byCat 'Herstellerbeigabe'))
+    if ($bloat.Count) { $notes += ('Auf dem PC sind vorinstallierte Werbe-Apps bzw. Beigaben des Herstellers ({0}). Sie belegen Speicherplatz, zeigen teils Werbung und starten zum Teil im Hintergrund. Wenn Sie sie nicht nutzen, können sie gefahrlos entfernt werden – Apps aus dem Microsoft Store lassen sich bei Bedarf jederzeit wieder installieren.' -f ($bloat -join ', ')) }
+    $old = @(& $byCat 'Veraltet')
+    if ($old.Count) { $notes += ('Es sind veraltete Programme installiert, für die es keine Sicherheitsupdates mehr gibt ({0}). Sie werden heute nicht mehr benötigt und sollten entfernt werden.' -f ($old -join ', ')) }
+    return $notes
+}
+
+function Get-CustomerNotesFromLog {
+    # Übersetzt bekannte Protokollzeilen in Kundensätze (SFC-Reparatur, Norton-Blockade und
+    # GOG-Abstürze standen nur im Technikerteil). Kind 'Befund' -> "Was wir festgestellt haben", 'Hinweis' -> "Weitere Hinweise".
+    param([AllowEmptyString()][string]$LogText)
+    $notes = New-Object 'System.Collections.Generic.List[object]'
+    $add = { param($kind,$text) if (-not @($notes | Where-Object { $_.Text -eq $text }).Count) { [void]$notes.Add([pscustomobject]@{Kind=$kind;Text=$text}) } }
+    if (-not $LogText) { return @() }
+    $repaired = $LogText -match '(beschädigte Dateien gefunden und erfolgreich repariert|found corrupt files and successfully repaired)'
+    if ($repaired) { & $add 'Befund' 'Beschädigte Windows-Systemdateien wurden gefunden und repariert.' }
+    elseif ($LogText -match '(?<!keine )Integritätsverletzungen gefunden|(?<!did not find any )(?<!not )found integrity violations') { & $add 'Befund' 'Einige Windows-Systemdateien sind beschädigt.' }
+    if ($LogText -match '(beschädigte Dateien gefunden, konnte .* nicht reparieren|found corrupt files but was unable to fix)') { & $add 'Befund' 'Einige beschädigte Windows-Systemdateien ließen sich nicht reparieren.' }
+    if ($LogText -match 'Dateisystemfehler gefunden|found problems with the file system|Fehler im Dateisystem gefunden') { & $add 'Befund' 'Auf der Festplatte wurden Fehler im Dateisystem gefunden.' }
+    elseif ($LogText -match 'CHKDSK hat Dateisystemfehler auf .+ im laufenden Betrieb behoben') { & $add 'Befund' 'Kleinere Fehler im Dateisystem der Festplatte wurden während der Prüfung automatisch behoben.' }
+    # Virenschutz blockiert Wartungsschritte (z. B. "Der Dienst Norton Tools auf dem Computer. kann nicht beendet werden")
+    $avPattern = '(Norton|McAfee|Avast|AVG|Kaspersky|Bitdefender|ESET|Avira|G DATA|G-DATA|F-Secure|Trend Micro|Sophos|Panda|Webroot|Malwarebytes|WISO)'
+    foreach ($m in [regex]::Matches($LogText, "konnte nicht gestoppt werden:.*?Der Dienst ([^\r\n]*?$avPattern[^\r\n]*?) auf dem Computer")) {
+        & $add 'Hinweis' ("Das Virenschutzprogramm ({0}) hat einzelne Wartungsschritte blockiert. Das ist nicht schlimm, kann aber Windows-Updates und Reparaturen verlangsamen oder stören." -f $m.Groups[2].Value)
+    }
+    # Wiederholt abstürzende Programme (Ereignis Application Error 1000, mindestens 3x)
+    $crashes = @{}
+    foreach ($m in [regex]::Matches($LogText, '(Name der fehlerhaften Anwendung|Faulting application name): ([^,\r\n]+?\.exe)')) { $n = $m.Groups[2].Value.Trim(); $crashes[$n] = 1 + [int]$crashes[$n] }
+    foreach ($n in @($crashes.Keys | Sort-Object { -$crashes[$_] })) {
+        if ($crashes[$n] -ge 3) { & $add 'Hinweis' ("Das Programm {0} ist wiederholt abgestürzt ({1}x). Es sollte neu installiert oder, falls nicht benötigt, entfernt werden." -f $n, $crashes[$n]) }
+    }
+    if ($LogText -match 'automatische Laufwerksoptimierung von Windows ist deaktiviert') { & $add 'Hinweis' 'Die automatische Laufwerkspflege von Windows war ausgeschaltet und sollte wieder eingeschaltet werden.' }
+    if ($LogText -match 'ist geöffnet .*Cache übersprungen') { & $add 'Hinweis' 'Der Zwischenspeicher eines geöffneten Browsers wurde nicht bereinigt (Browser war geöffnet).' }
+    # Cloud-Speicher bei der Datensicherung (nicht komplett gesichert, Anmeldung auf dem neuen System nötig)
+    $services = @([regex]::Matches($LogText, 'HINWEIS Cloud-Speicher: ([^(\r\n]+?) \(') | ForEach-Object { $_.Groups[1].Value.Trim() } | Select-Object -Unique)
+    if ($services.Count) { & $add 'Hinweis' ("Auf dem PC wird Cloud-Speicher genutzt ({0}). Diese Daten liegen beim Cloud-Dienst: Auf dem neuen bzw. neu eingerichteten System bitte beim Dienst wieder anmelden. Nur lokal gespeicherte Dateien wurden zusätzlich gesichert." -f ($services -join ', ')) }
+    foreach ($note in @(Get-SubscriptionCustomerNotes $LogText)) { & $add 'Hinweis' $note }
+    if ($LogText -match 'BEFUND: WlanExt\.exe belegt') { & $add 'Hinweis' 'Der WLAN-Treiber belegt mit der Zeit immer mehr Arbeitsspeicher (bekanntes Problem einiger Intel-WLAN-Treiber). Ein Neustart behebt das vorübergehend; wir empfehlen den WLAN-Treiber des Geräteherstellers.' }
+    if ($LogText -match 'HINWEIS Intel-Prozessor Verdacht Schaden:') { & $add 'Befund' 'Der Prozessor gehört zu einer Intel-Serie mit bekanntem, vom Hersteller bestätigtem Stabilitätsfehler, und Windows zeigt bereits passende Abstürze bzw. Hardwarefehler. Der Prozessor kann geschädigt sein; ein Belastungstest klärt das, ein Austausch erfolgt dann über die Herstellergarantie.' }
+    elseif ($LogText -match 'HINWEIS Intel-Prozessor:') { & $add 'Befund' 'Der Prozessor gehört zu einer Intel-Serie mit bekanntem, vom Hersteller bestätigtem Stabilitätsfehler. Ein BIOS-Update schützt ihn vor Schäden; wir empfehlen es zeitnah.' }
+    if ($LogText -match 'HINWEIS Problemtreiber:') { & $add 'Befund' 'Auf dem Computer ist ein veralteter Treiber eines älteren Brenn- bzw. Bildbearbeitungsprogramms installiert. Mit den aktuellen Windows-Updates kann er verhindern, dass Windows startet (von Microsoft bestätigter Fehler).' }
+    if ($LogText -match 'OST-Datei\(en\) nicht gesichert') { & $add 'Hinweis' 'Outlook-Postfächer werden nach der Anmeldung in Outlook automatisch neu geladen; dafür werden die Zugangsdaten der E-Mail-Konten benötigt.' }
+    return $notes.ToArray()
+}
+
+function New-SessionReportHtml {
+    # Seite 1 für den Kunden (kurz, verständlich, nur eindeutige Befunde, empfohlene Reparatur);
+    # ab neuer A4-Seite der Technikerteil (alle Ergebnisse, Ausstattung, Schritt-für-Schritt-Plan).
+    $now=Get-Date; $completedTasks=@($script:SessionTasks | Where-Object {$_.FinishedAt -or $_.Status -ne 'Läuft'}); $systemInfo=Get-SystemReportInfo
+    $h={param($v) ConvertTo-ReportHtmlText $v}
+    $logoPath=Join-Path $PSScriptRoot 'GUI-Assets\Briefkopf_neu.png'; $logoData=''
+    if(Test-Path -LiteralPath $logoPath -PathType Leaf){$logoData=[Convert]::ToBase64String([IO.File]::ReadAllBytes($logoPath))}
+    # Empfehlungen der Analysen (je Aufgabe <Protokoll>.empfehlungen.json)
+    $plainList=New-Object 'System.Collections.Generic.List[string]'; $repairs=New-Object 'System.Collections.Generic.List[string]'; $planRecs=New-Object 'System.Collections.Generic.List[object]'
+    foreach($record in $completedTasks){
+        if(-not $record.LogPath){continue}
+        $recFile=[IO.Path]::ChangeExtension($record.LogPath,'.empfehlungen.json'); if(-not (Test-Path -LiteralPath $recFile)){continue}
+        try{$data=[IO.File]::ReadAllText($recFile,[Text.Encoding]::UTF8) | ConvertFrom-Json}catch{continue}
+        foreach($r in @($data.Recs)){
+            if(-not $r -or -not $r.Text){continue}
+            $p=[string]$r.Plain; if($p){$k2=$p.TrimEnd('.'); if(-not @($plainList | Where-Object {$_.StartsWith($k2) -or $p.StartsWith($_.TrimEnd('.'))}).Count){[void]$plainList.Add($p)}}
+            if($r.Repair -and -not $repairs.Contains([string]$r.Repair) -and [int]$r.Priority -le 4){[void]$repairs.Add([string]$r.Repair)}
+            if(-not @($planRecs | Where-Object {$_.Text -eq $r.Text}).Count){[void]$planRecs.Add([pscustomobject]@{Task=$record.Task;Priority=[int]$r.Priority;Text=[string]$r.Text;Steps=@($r.Steps)})}
+        }
+    }
+    # Befunde/Hinweise aus den Protokollen aller erledigten Aufgaben (auch kleinere, z. B. Virenschutz blockiert Wartung)
+    $customerNotes=New-Object 'System.Collections.Generic.List[string]'
+    foreach($record in $completedTasks){
+        if(-not $record.LogPath -or -not (Test-Path -LiteralPath $record.LogPath)){continue}
+        $logText='';try{$logText=[IO.File]::ReadAllText($record.LogPath,[Text.Encoding]::UTF8)}catch{continue}
+        foreach($note in @(Get-CustomerNotesFromLog $logText)){
+            if($note.Kind -eq 'Befund'){$k2=$note.Text.TrimEnd('.'); if(-not @($plainList | Where-Object {$_.StartsWith($k2) -or $note.Text.StartsWith($_.TrimEnd('.'))}).Count){[void]$plainList.Add($note.Text)}}
+            elseif(-not $customerNotes.Contains($note.Text)){[void]$customerNotes.Add($note.Text)}
+        }
+    }
+    # "beschädigt" + später "repariert" in derselben Sitzung -> nur "repariert" zeigen
+    if($plainList.Contains('Beschädigte Windows-Systemdateien wurden gefunden und repariert.')){[void]$plainList.Remove('Einige Windows-Systemdateien sind beschädigt.')}
+    $builder=[Text.StringBuilder]::new()
+    [void]$builder.AppendLine('<!doctype html><html lang="de"><head><meta charset="utf-8"><title>Sitzungsbericht</title><style>')
+    [void]$builder.AppendLine('@page{size:A4;margin:16mm} body{font-family:"Segoe UI",Arial,sans-serif;font-size:10.5pt;color:#172333;max-width:180mm;margin:auto} h1{font-size:17pt;margin:0 0 2mm 0;color:#0047ab} h2{font-size:12pt;color:#0047ab;margin:4mm 0 1.5mm 0;border-bottom:1px solid #9bb3d6;padding-bottom:1mm} h3{font-size:11pt;margin:4mm 0 1mm 0;color:#0047ab}')
+    [void]$builder.AppendLine('table{border-collapse:collapse;width:100%} th,td{border:1px solid #ccd5df;padding:1.2mm 2mm;text-align:left;vertical-align:top} th{background:#edf3fa} .meta td{border:none;padding:0.5mm 2mm} .meta td.n{width:38mm;color:#555} .letterhead{display:block;width:140mm;max-width:100%;height:auto;margin:0 0 3mm}')
+    [void]$builder.AppendLine('table.hw{font-size:9.5pt;line-height:1.3} table.hw th,table.hw td{padding:0.9mm 1.8mm} table.hw th{width:24mm;white-space:nowrap} ul.kunde{margin:1mm 0 0 5mm;padding:0} ul.kunde li{margin:1mm 0;font-size:11pt} .ok{color:#0a7a2f;font-weight:600} .warn{color:#a15c00;font-weight:600} .err{color:#b00020;font-weight:600}')
+    [void]$builder.AppendLine('.fuss{margin-top:5mm;font-size:8.5pt;color:#777} .tech{page-break-before:always;break-before:page} ul.results{font-size:9.5pt;line-height:1.45;margin:1mm 0 0 5mm;padding:0} ol.plan>li{margin:2mm 0} .grund{color:#444;font-size:9.5pt} @media print{.noprint{display:none}}')
+    [void]$builder.AppendLine('</style></head><body><p class="noprint" style="background:#fff7d6;padding:2mm 3mm;border:1px solid #e0c96a">Zum Drucken: Strg+P (A4). Der Technikerteil beginnt auf einer neuen Seite.</p>')
+    if($logoData){[void]$builder.AppendLine(('<img class="letterhead" alt="Briefkopf" src="data:image/png;base64,{0}">' -f $logoData))}
+    $headerPath=Join-Path $PSScriptRoot 'Bericht-Kopf.txt'
+    if(Test-Path -LiteralPath $headerPath -PathType Leaf){$headerLines=@([IO.File]::ReadAllLines($headerPath,[Text.Encoding]::UTF8) | Where-Object {$_.Trim()}); if($headerLines.Count){[void]$builder.AppendLine(('<p style="font-size:9.5pt;color:#444">{0}</p>' -f (($headerLines | ForEach-Object {& $h $_}) -join '<br>')))}}
+    # ==================== Seite 1: Kunde ====================
+    [void]$builder.AppendLine('<h1>Bericht Computer-Service</h1><table class="meta">')
+    $customer=if($script:Visit){$script:Visit.Customer}else{$script:ReportCustomer}
+    if($customer){[void]$builder.AppendLine(('<tr><td class="n">Kunde / Auftrag</td><td><b>{0}</b></td></tr>' -f (& $h $customer)))}
+    [void]$builder.AppendLine(('<tr><td class="n">Datum</td><td>{0}</td></tr><tr><td class="n">Gerät</td><td>{1} ({2})</td></tr>' -f $now.ToString('dd.MM.yyyy'),(& $h $systemInfo.Device),(& $h $env:COMPUTERNAME)))
+    if($script:SessionStartedAt){[void]$builder.AppendLine(('<tr><td class="n">Bearbeitungszeit</td><td>{0:HH:mm} – {1:HH:mm} Uhr</td></tr>' -f $script:SessionStartedAt,$now))}
+    [void]$builder.AppendLine('</table>')
+    $hw={param($v) (ConvertTo-ReportHtmlText $v) -replace "`r?`n",'<br>'}
+    [void]$builder.AppendLine('<h2>System- und Hardwareausstattung</h2><table class="hw"><tbody>')
+    foreach($pair in @(@('Gerät',$systemInfo.Device,'Windows',$systemInfo.Windows),@('CPU',$systemInfo.CPU,'Mainboard',$systemInfo.Mainboard),@('RAM',$systemInfo.RAM,'Grafikkarte(n)',$systemInfo.Graphics))){[void]$builder.AppendLine(('<tr><th>{0}</th><td>{1}</td><th>{2}</th><td>{3}</td></tr>' -f (& $hw $pair[0]),(& $hw $pair[1]),(& $hw $pair[2]),(& $hw $pair[3])))}
+    [void]$builder.AppendLine(('<tr><th>Festplatte(n)</th><td colspan="3">{0}</td></tr></tbody></table>' -f (& $hw $systemInfo.Drives)))
+    [void]$builder.AppendLine('<h2>Was wir festgestellt haben</h2>')
+    if($plainList.Count){[void]$builder.AppendLine('<ul class="kunde">');foreach($p in $plainList){[void]$builder.AppendLine(('<li>{0}</li>' -f (& $h $p)))};[void]$builder.AppendLine('</ul>')}
+    else{[void]$builder.AppendLine('<p>Es wurden keine eindeutigen Fehler festgestellt.</p>')}
+    [void]$builder.AppendLine('<h2>Was wir gemacht haben</h2><table>')
+    if(-not $completedTasks.Count){[void]$builder.AppendLine('<tr><td>Noch keine abgeschlossenen Arbeiten.</td></tr>')}
+    foreach($record in $completedTasks){
+        # Tools/Einstellungsseiten haben keinen Exitcode ([int]$null wäre 0 = "erfolgreich").
+        if($null -eq $record.ExitCode){$cls='ok';$text=[string]$record.Status}
+        else{$cls=switch([int]$record.ExitCode){0{'ok'}2{'warn'}default{'err'}};$text=switch([int]$record.ExitCode){0{'Erfolgreich abgeschlossen'}2{'Abgeschlossen mit Hinweisen'}default{'Nicht erfolgreich'}}}
+        [void]$builder.AppendLine(('<tr><td>{0}</td><td class="{1}">{2}</td></tr>' -f (& $h $record.Task),$cls,(& $h $text)))
+    }
+    # Vorher/nachher (nur wenn in der Sitzung etwas erledigt wurde)
+    if($completedTasks.Count){try{foreach($row in @(Get-KitBeforeAfterRows)){[void]$builder.AppendLine(('<tr><td>{0}</td><td class="ok">{1}</td></tr>' -f (& $h $row[0]),(& $h $row[1])))}}catch{}}
+    [void]$builder.AppendLine('</table>')
+    if($repairs.Count){[void]$builder.AppendLine('<h2>Unsere Empfehlung</h2><ul class="kunde">');foreach($r in ($repairs | Select-Object -First 3)){[void]$builder.AppendLine(('<li><b>{0}</b></li>' -f (& $h $r)))};[void]$builder.AppendLine('</ul>')}
+    if($customerNotes.Count){[void]$builder.AppendLine('<h2>Weitere Hinweise (nicht kritisch)</h2><ul class="kunde">');foreach($n in $customerNotes){[void]$builder.AppendLine(('<li>{0}</li>' -f (& $h $n)))};[void]$builder.AppendLine('</ul>')}
+    [void]$builder.AppendLine('<p class="fuss">Technische Einzelheiten stehen im Technikerteil auf der folgenden Seite.</p>')
+    # ==================== Ab neuer A4-Seite: Technikerteil ====================
+    [void]$builder.AppendLine('<div class="tech"><h1>Technikerteil</h1><table class="meta">')
+    [void]$builder.AppendLine(('<tr><td class="n">Computer / Konto</td><td>{0} · {1}</td></tr>' -f (& $h $env:COMPUTERNAME),(& $h $(if($script:InteractiveUser){$script:InteractiveUser.Name}else{''}))))
+    if($script:Visit){[void]$builder.AppendLine(('<tr><td class="n">Ablageordner</td><td>{0}</td></tr><tr><td class="n">Protokolle</td><td>{1}</td></tr>' -f (& $h $script:Visit.VisitDir),(& $h $script:Visit.LogDir)))}
+    [void]$builder.AppendLine(('<tr><td class="n">Bericht erstellt</td><td>{0}</td></tr></table>' -f $now.ToString('dd.MM.yyyy HH:mm')))
+    [void]$builder.AppendLine('<h2>Detaillierte Ergebnisse</h2>')
+    foreach($record in $completedTasks){
+        $status=[string]$record.Status;if($null -ne $record.ExitCode){$status+=(' (Code {0})' -f $record.ExitCode)}
+        $started=if($record.StartedAt){$record.StartedAt.ToString('dd.MM. HH:mm')}else{''}; $finished=if($record.FinishedAt){$record.FinishedAt.ToString('HH:mm')}else{''}
+        [void]$builder.AppendLine(('<h3>{0} <span style="font-weight:normal;color:#666;font-size:9pt">({1}–{2} Uhr, {3})</span></h3>' -f (& $h $record.Task),$started,$finished,(& $h $status)))
+        $resultLines=@(); if($record.LogPath -and (Test-Path -LiteralPath $record.LogPath -PathType Leaf)){$resultLines=@(Get-ReportResultLines -LogText ([IO.File]::ReadAllText($record.LogPath)))}
+        if($resultLines.Count){[void]$builder.AppendLine('<ul class="results">');foreach($line in $resultLines){[void]$builder.AppendLine(('<li>{0}</li>' -f (& $h $line)))};[void]$builder.AppendLine('</ul>')}
+        if($record.LogPath){[void]$builder.AppendLine(('<p class="grund">Protokoll: {0}</p>' -f (& $h (Split-Path -Leaf $record.LogPath))))}
+    }
+    [void]$builder.AppendLine('<h2>Schritt-für-Schritt-Plan</h2>')
+    $plan=@($planRecs | Sort-Object Priority)
+    if($plan.Count){
+        [void]$builder.AppendLine('<ol class="plan">')
+        foreach($p in $plan){
+            [void]$builder.AppendLine(('<li><b>{0}</b> <span class="grund">(aus: {1})</span>' -f (& $h $p.Text),(& $h $p.Task)))
+            $steps=@($p.Steps | Where-Object {$_}); if($steps.Count){[void]$builder.AppendLine('<ol type="a">');foreach($s in $steps){[void]$builder.AppendLine(('<li>{0}</li>' -f (& $h $s)))};[void]$builder.AppendLine('</ol>')}
+            [void]$builder.AppendLine('</li>')
+        }
+        [void]$builder.AppendLine('</ol>')
+    } else {[void]$builder.AppendLine('<p>Keine offenen Schritte. Für gezielte Empfehlungen vorher Systemdiagnose, Leistungsanalyse oder Startprobleme analysieren ausführen.</p>')}
+    [void]$builder.AppendLine(('<p class="fuss">Erstellt mit System-Service-Kit v{0}</p></div>' -f $script:KitVersion))
+    [void]$builder.AppendLine('</body></html>'); return $builder.ToString()
+}
+function Save-SessionReport {
+    param([object]$Owner)
+    if (-not $script:SessionTasks.Count) {
+        [Windows.Forms.MessageBox]::Show($Owner,'In dieser Sitzung wurde noch keine Aufgabe gestartet.','Kein Sitzungsbericht','OK','Information') | Out-Null
+        return
+    }
+    $directory = Get-SessionReportDirectory
+    New-Item -ItemType Directory -Path $directory -Force | Out-Null
+    $dialog = [Windows.Forms.SaveFileDialog]::new()
+    $dialog.Title = 'Sitzungsbericht speichern'
+    $dialog.InitialDirectory = $directory
+    $who = if ($script:Visit) { ConvertTo-KitFolderName $script:Visit.Customer } else { $env:COMPUTERNAME }
+    $dialog.FileName = 'Bericht_{0}_{1}_{2}.html' -f $who,$env:COMPUTERNAME,(Get-Date -Format 'yyyy-MM-dd_HHmm')
+    $dialog.Filter = 'HTML-Bericht (*.html)|*.html'
+    $dialog.DefaultExt = 'html'
+    $dialog.AddExtension = $true
+    try {
+        if ($dialog.ShowDialog($Owner) -ne [Windows.Forms.DialogResult]::OK) { return }
+        [IO.File]::WriteAllText($dialog.FileName,(New-SessionReportHtml),[Text.UTF8Encoding]::new($true))
+        $script:StatusLabel.Text = 'Sitzungsbericht gespeichert'; $script:ReportSavedCount = $script:SessionTasks.Count
+        $open = [Windows.Forms.MessageBox]::Show($Owner,"Bericht gespeichert:`r`n$($dialog.FileName)`r`n`r`nJetzt öffnen?",'Bericht gespeichert','YesNo','Information')
+        if ($open -eq [Windows.Forms.DialogResult]::Yes) { Start-Process -FilePath $dialog.FileName }
+    } catch {
+        [Windows.Forms.MessageBox]::Show($Owner,$_.Exception.Message,'Bericht konnte nicht gespeichert werden','OK','Error') | Out-Null
+    } finally { $dialog.Dispose() }
+}
+
+function Open-SavedReport {
+    param([object]$Owner)
+    $directory = Get-KitReportsBase
+    New-Item -ItemType Directory -Path $directory -Force | Out-Null
+    $dialog = [Windows.Forms.OpenFileDialog]::new()
+    $dialog.Title = 'Gespeicherten Sitzungsbericht öffnen'
+    $dialog.InitialDirectory = $directory
+    $dialog.Filter = 'HTML-Berichte (*.html;*.htm)|*.html;*.htm|Alle Dateien (*.*)|*.*'
+    $dialog.Multiselect = $false
+    $dialog.CheckFileExists = $true
+    try {
+        if ($dialog.ShowDialog($Owner) -eq [Windows.Forms.DialogResult]::OK) { Start-Process -FilePath $dialog.FileName }
+    } catch {
+        [Windows.Forms.MessageBox]::Show($Owner,$_.Exception.Message,'Bericht konnte nicht geöffnet werden','OK','Error') | Out-Null
+    } finally { $dialog.Dispose() }
+}
+
+function Show-ReportChoiceDialog {
+    param([object]$Owner)
+    $dialog=[Windows.Forms.Form]::new(); $dialog.Text='Sitzungsberichte'; $dialog.StartPosition='CenterParent'; $dialog.FormBorderStyle='FixedDialog'; $dialog.MaximizeBox=$false; $dialog.MinimizeBox=$false; $dialog.ClientSize=[Drawing.Size]::new(470,175)
+    $label=[Windows.Forms.Label]::new(); $label.Text='Was möchtest du tun?'; $label.Location=[Drawing.Point]::new(18,16); $label.AutoSize=$true; $dialog.Controls.Add($label)
+    $create=[Windows.Forms.Button]::new(); $create.Text='Bericht erstellen'; $create.Location=[Drawing.Point]::new(18,58); $create.Size=[Drawing.Size]::new(205,48); $create.Tag='Create'; $create.Add_Click({$dialog.Tag=$this.Tag;$dialog.DialogResult=[Windows.Forms.DialogResult]::OK;$dialog.Close()}); $dialog.Controls.Add($create)
+    $open=[Windows.Forms.Button]::new(); $open.Text='Gespeicherten Bericht aufrufen'; $open.Location=[Drawing.Point]::new(235,58); $open.Size=[Drawing.Size]::new(217,48); $open.Tag='Open'; $open.Add_Click({$dialog.Tag=$this.Tag;$dialog.DialogResult=[Windows.Forms.DialogResult]::OK;$dialog.Close()}); $dialog.Controls.Add($open)
+    $cancel=[Windows.Forms.Button]::new(); $cancel.Text='Abbrechen'; $cancel.Location=[Drawing.Point]::new(352,120); $cancel.Size=[Drawing.Size]::new(100,32); $cancel.DialogResult=[Windows.Forms.DialogResult]::Cancel; $dialog.CancelButton=$cancel; $dialog.Controls.Add($cancel)
+    Set-FormScale -Form $dialog -Factor $script:DialogScale
+    $result=$dialog.ShowDialog($Owner); $choice=if($result -eq [Windows.Forms.DialogResult]::OK){[string]$dialog.Tag}else{''}; $dialog.Dispose(); return $choice
+}
+
+function Show-RunningTaskWindow {
+    # Holt ein ausgeblendetes Fortschrittsfenster wieder nach vorn.
+    if($script:ProgressForm -and -not $script:ProgressForm.IsDisposed){
+        if(-not $script:ProgressForm.Visible){if($script:ProgressForm.Owner){$script:ProgressForm.Show()}else{$script:ProgressForm.Show($script:MainForm)}}
+        if($script:ProgressForm.WindowState -eq 'Minimized'){$script:ProgressForm.WindowState='Normal'}
+        $script:ProgressForm.Activate()
+        return $true
+    }
+    return $false
+}
+
+function Read-LogIncrement {
+    # Liest nur den neu hinzugekommenen Teil des Protokolls (UTF-8), bis zum letzten vollständigen Zeilenumbruch.
+    if(-not $script:CurrentLogPath -or -not (Test-Path -LiteralPath $script:CurrentLogPath -PathType Leaf)){return ''}
+    try{
+        $stream=[IO.FileStream]::new($script:CurrentLogPath,[IO.FileMode]::Open,[IO.FileAccess]::Read,([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+        try{
+            $available=$stream.Length-$script:LogReadOffset
+            if($available -le 0){return ''}
+            [void]$stream.Seek($script:LogReadOffset,[IO.SeekOrigin]::Begin)
+            $buffer=New-Object byte[] $available
+            $read=$stream.Read($buffer,0,$buffer.Length)
+            if($read -le 0){return ''}
+            $lastNewLine=[Array]::LastIndexOf($buffer,[byte]10,$read-1)
+            if($lastNewLine -lt 0){return ''}
+            $script:LogReadOffset+=($lastNewLine+1)
+            return $script:Utf8NoBom.GetString($buffer,0,$lastNewLine+1)
+        }finally{$stream.Dispose()}
+    }catch{return ''}
+}
+
+function Add-ProgressText {
+    param([string]$Text)
+    if(-not $Text){return}
+    if($script:Tw -and $script:Tw.Log -and -not $script:Tw.Log.IsDisposed){Add-TwLogText $Text; return}
+    if($script:ProgressLogBox -and -not $script:ProgressLogBox.IsDisposed){
+        $script:ProgressLogBox.AppendText($Text)
+        $script:ProgressLogBox.SelectionStart=$script:ProgressLogBox.TextLength; $script:ProgressLogBox.ScrollToCaret()
+    }
+}
+
+function New-RoundedPath {
+    # Abgerundetes Rechteck (Radius = halbe Höhe ergibt eine Pille).
+    param([Drawing.RectangleF]$Rect,[float]$Radius)
+    $path=[Drawing.Drawing2D.GraphicsPath]::new()
+    $diameter=[float][Math]::Min($Radius*2,[Math]::Min($Rect.Width,$Rect.Height))
+    if($diameter -lt 1){$path.AddRectangle($Rect);return $path}
+    $path.AddArc($Rect.X,$Rect.Y,$diameter,$diameter,180,90)
+    $path.AddArc($Rect.Right-$diameter,$Rect.Y,$diameter,$diameter,270,90)
+    $path.AddArc($Rect.Right-$diameter,$Rect.Bottom-$diameter,$diameter,$diameter,0,90)
+    $path.AddArc($Rect.X,$Rect.Bottom-$diameter,$diameter,$diameter,90,90)
+    $path.CloseFigure()
+    return $path
+}
+
+function Invoke-PillPaint {
+    # Zeichnet eine gewölbte "Glas"- bzw. Glanzleiste (Menü-Hervorhebung, Knöpfe) in die Steuerelementfläche.
+    param([Drawing.Graphics]$Graphics,[int]$Width,[int]$Height,[string]$Style,[bool]$Hover)
+    $Graphics.SmoothingMode=[Drawing.Drawing2D.SmoothingMode]::AntiAlias
+    $rect=[Drawing.RectangleF]::new(1,1,[float]($Width-3),[float]($Height-3))
+    if($rect.Width -lt 4 -or $rect.Height -lt 4){return}
+    $path=New-RoundedPath -Rect $rect -Radius ($rect.Height/2)
+    $brushRect=[Drawing.RectangleF]::new($rect.X,$rect.Y-1,$rect.Width,$rect.Height+2)
+    if($Style -eq 'glass'){
+        $top=if($Hover){105}else{66};$bottom=if($Hover){45}else{23}
+        $brush=[Drawing.Drawing2D.LinearGradientBrush]::new($brushRect,[Drawing.Color]::FromArgb($top,255,255,255),[Drawing.Color]::FromArgb($bottom,255,255,255),[float]90)
+    }else{
+        $hex=switch($Style){'green'{@('#7EF0A8','#2FC46E','#1FA85A','#27B965')}'grey'{@('#E9F1FB','#BCCBDD','#A9BAD0','#B8C7DA')}default{@('#6CC4FF','#2F8FF0','#1F74DA','#2A86EE')}}
+        $colors=[Drawing.Color[]]@($hex | ForEach-Object {
+            $c=[Drawing.ColorTranslator]::FromHtml($_)
+            if($Hover){[Drawing.Color]::FromArgb(255,[int]($c.R+(255-$c.R)*0.18),[int]($c.G+(255-$c.G)*0.18),[int]($c.B+(255-$c.B)*0.18))}else{$c}
+        })
+        $brush=[Drawing.Drawing2D.LinearGradientBrush]::new($brushRect,$colors[0],$colors[3],[float]90)
+        $blend=[Drawing.Drawing2D.ColorBlend]::new(4); $blend.Colors=$colors; $blend.Positions=[single[]]@(0,0.48,0.52,1); $brush.InterpolationColors=$blend
+    }
+    $border=[Drawing.Pen]::new([Drawing.Color]::FromArgb(120,255,255,255),[float]1)
+    $shine=[Drawing.Pen]::new([Drawing.Color]::FromArgb(175,255,255,255),[float]1)
+    try{
+        $Graphics.FillPath($brush,$path)
+        $Graphics.DrawPath($border,$path)
+        $Graphics.DrawLine($shine,[float]($rect.X+$rect.Height/2),[float]($rect.Y+1.5),[float]($rect.Right-$rect.Height/2),[float]($rect.Y+1.5))
+    }finally{$brush.Dispose();$border.Dispose();$shine.Dispose();$path.Dispose()}
+}
+
+function Write-ShadowText {
+    # Text mit leichtem Schatten (bleibt auf hellem und dunklem Hintergrund lesbar).
+    param([Drawing.Graphics]$Graphics,[string]$Text,[Drawing.Font]$Font,[Drawing.RectangleF]$Rect,[Drawing.Color]$Color,[string]$Align='Near',[int]$ShadowAlpha=110)
+    $format=[Drawing.StringFormat]::new(); $format.LineAlignment=[Drawing.StringAlignment]::Center; $format.Alignment=[Drawing.StringAlignment]$Align
+    $format.Trimming=[Drawing.StringTrimming]::EllipsisCharacter; $format.FormatFlags=[Drawing.StringFormatFlags]::NoWrap
+    $Graphics.TextRenderingHint=[Drawing.Text.TextRenderingHint]::AntiAlias
+    $shadow=[Drawing.SolidBrush]::new([Drawing.Color]::FromArgb($ShadowAlpha,0,20,60)); $brush=[Drawing.SolidBrush]::new($Color)
+    try{
+        if($ShadowAlpha -gt 0){$Graphics.DrawString($Text,$Font,$shadow,[Drawing.RectangleF]::new($Rect.X,$Rect.Y+1,$Rect.Width,$Rect.Height),$format)}
+        $Graphics.DrawString($Text,$Font,$brush,$Rect,$format)
+    }finally{$shadow.Dispose();$brush.Dispose();$format.Dispose()}
+}
+
+function Set-ControlDoubleBuffered {
+    param([Windows.Forms.Control]$Control)
+    try{[Windows.Forms.Control].GetProperty('DoubleBuffered',[Reflection.BindingFlags]'NonPublic,Instance').SetValue($Control,$true,$null)}catch{}
+}
+
+function Invoke-MenuItemPaint {
+    # Menüpunkt: farbiger Leuchtpunkt (blau = prüfen/Programm, grün = bereinigen, orange = ändert das System), Text, Pfeil.
+    param([Windows.Forms.Control]$Control,[Drawing.Graphics]$Graphics)
+    $task=$Control.Tag; $state=$script:MenuItemState[$task.Id]
+    $w=$Control.ClientSize.Width; $h=$Control.ClientSize.Height
+    $Graphics.SmoothingMode=[Drawing.Drawing2D.SmoothingMode]::AntiAlias
+    $hover=$state.Hover -and $Control.Enabled
+    if($hover){Invoke-PillPaint -Graphics $Graphics -Width $w -Height $h -Style 'blue' -Hover $false}
+    elseif($state.Selected){
+        $path=New-RoundedPath -Rect ([Drawing.RectangleF]::new(1,1,[float]($w-3),[float]($h-3))) -Radius ([float](($h-3)/2))
+        $fill=[Drawing.SolidBrush]::new([Drawing.Color]::FromArgb(40,255,255,255)); $pen=[Drawing.Pen]::new([Drawing.Color]::FromArgb(85,255,255,255),[float]1)
+        try{$Graphics.FillPath($fill,$path);$Graphics.DrawPath($pen,$path)}finally{$fill.Dispose();$pen.Dispose();$path.Dispose()}
+    }
+    $dotColor,$glowColor=switch($state.Kind){'green'{'#22C46A','#3DF08F'}'orange'{'#F0A020','#FFC040'}default{'#25A8E8','#4FD2FF'}}
+    $dot=[float]($h*0.33); $dx=[float]($h*0.36); $dy=[float](($h-$dot)/2)
+    $glow=[Drawing.SolidBrush]::new([Drawing.Color]::FromArgb(85,[Drawing.ColorTranslator]::FromHtml($glowColor)))
+    $ball=[Drawing.Drawing2D.LinearGradientBrush]::new([Drawing.RectangleF]::new($dx,$dy,$dot,$dot),[Drawing.Color]::White,[Drawing.ColorTranslator]::FromHtml($dotColor),[float]55)
+    try{
+        $Graphics.FillEllipse($glow,[float]($dx-$dot*0.3),[float]($dy-$dot*0.3),[float]($dot*1.6),[float]($dot*1.6))
+        $Graphics.FillEllipse($ball,$dx,$dy,$dot,$dot)
+    }finally{$glow.Dispose();$ball.Dispose()}
+    $textX=[float]($dx+$dot+$h*0.42)
+    $textColor=if($Control.Enabled){[Drawing.Color]::White}else{[Drawing.Color]::FromArgb(150,255,255,255)}
+    Write-ShadowText -Graphics $Graphics -Text $task.Label -Font $Control.Font -Rect ([Drawing.RectangleF]::new($textX,0,[float]($w-$textX-$h*0.9),[float]$h)) -Color $textColor
+    $arrowAlpha=if($hover){235}else{115}
+    Write-ShadowText -Graphics $Graphics -Text ([string][char]0x203A) -Font $Control.Font -Rect ([Drawing.RectangleF]::new([float]($w-$h*0.95),0,[float]($h*0.6),[float]$h)) -Color ([Drawing.Color]::FromArgb($arrowAlpha,255,255,255)) -Align 'Center' -ShadowAlpha 0
+}
+
+function Invoke-PillButtonPaint {
+    # Runde Knöpfe der Fußleiste (Glas, Grün, Grau) mit kleinem Symbol.
+    param([Windows.Forms.Control]$Control,[Drawing.Graphics]$Graphics)
+    $state=$script:PillButtonState[$Control.Name]
+    $w=$Control.ClientSize.Width; $h=$Control.ClientSize.Height
+    Invoke-PillPaint -Graphics $Graphics -Width $w -Height $h -Style $state.Style -Hover ($state.Hover -and $Control.Enabled)
+    $font=$Control.Font
+    $Graphics.TextRenderingHint=[Drawing.Text.TextRenderingHint]::AntiAlias; $textSize=$Graphics.MeasureString($state.Text,$font,[Drawing.PointF]::Empty,[Drawing.StringFormat]::GenericTypographic)
+    $icon=[float]($h*0.46); $gap=[float]($h*0.22)
+    $total=[float]($textSize.Width+$(if($state.Icon){$icon+$gap}else{0}))
+    $x=[float][Math]::Max($h*0.4,($w-$total)/2)
+    if($state.Icon){
+        $iy=[float](($h-$icon)/2)
+        $pen=[Drawing.Pen]::new([Drawing.Color]::White,[float][Math]::Max(1.5,$h*0.05)); $pen.StartCap='Round'; $pen.EndCap='Round'; $pen.LineJoin='Round'
+        $green=[Drawing.SolidBrush]::new([Drawing.ColorTranslator]::FromHtml('#7DFFB0')); $white=[Drawing.SolidBrush]::new([Drawing.Color]::White)
+        try{
+            # Koordinaten relativ zum Symbolquadrat (0..1) -> Pixel als [float] (eindeutige GDI+-Überladung).
+            $px={param([double]$a)[float]($x+$icon*$a)}; $py={param([double]$a)[float]($iy+$icon*$a)}
+            switch($state.Icon){
+                'shield'{
+                    $p=[Drawing.Drawing2D.GraphicsPath]::new()
+                    $p.AddLines([Drawing.PointF[]]@([Drawing.PointF]::new((& $px 0.5),(& $py 0)),[Drawing.PointF]::new((& $px 0.9),(& $py 0.15)),[Drawing.PointF]::new((& $px 0.9),(& $py 0.5))))
+                    $p.AddBezier((& $px 0.9),(& $py 0.5),(& $px 0.9),(& $py 0.78),(& $px 0.7),(& $py 0.92),(& $px 0.5),(& $py 1))
+                    $p.AddBezier((& $px 0.5),(& $py 1),(& $px 0.3),(& $py 0.92),(& $px 0.1),(& $py 0.78),(& $px 0.1),(& $py 0.5))
+                    $p.AddLine((& $px 0.1),(& $py 0.5),(& $px 0.1),(& $py 0.15)); $p.CloseFigure()
+                    $Graphics.FillPath($green,$p); $pen.Width=[float]1.2; $Graphics.DrawPath($pen,$p); $p.Dispose()
+                }
+                'restore'{
+                    $Graphics.DrawArc($pen,(& $px 0.08),(& $py 0.08),[float]($icon*0.84),[float]($icon*0.84),[float]150,[float]300)
+                    $Graphics.DrawLines($pen,[Drawing.PointF[]]@([Drawing.PointF]::new((& $px 0),(& $py 0.42)),[Drawing.PointF]::new((& $px 0.14),(& $py 0.66)),[Drawing.PointF]::new((& $px 0.36),(& $py 0.5))))
+                    $pen.Color=[Drawing.ColorTranslator]::FromHtml('#7DFFB0')
+                    $Graphics.DrawLines($pen,[Drawing.PointF[]]@([Drawing.PointF]::new((& $px 0.5),(& $py 0.28)),[Drawing.PointF]::new((& $px 0.5),(& $py 0.52)),[Drawing.PointF]::new((& $px 0.68),(& $py 0.64))))
+                }
+                'play'{
+                    $Graphics.DrawEllipse($pen,(& $px 0.02),(& $py 0.02),[float]($icon*0.96),[float]($icon*0.96))
+                    $Graphics.FillPolygon($white,[Drawing.PointF[]]@([Drawing.PointF]::new((& $px 0.4),(& $py 0.28)),[Drawing.PointF]::new((& $px 0.75),(& $py 0.5)),[Drawing.PointF]::new((& $px 0.4),(& $py 0.72))))
+                }
+                'report'{
+                    $Graphics.FillRectangle($white,(& $px 0.12),(& $py 0),[float]($icon*0.76),[float]$icon)
+                    $pen.Color=[Drawing.ColorTranslator]::FromHtml('#1FA85A'); $pen.Width=[float][Math]::Max(1.2,$h*0.035)
+                    foreach($line in 0.32,0.54,0.76){$Graphics.DrawLine($pen,(& $px 0.28),(& $py $line),(& $px 0.72),(& $py $line))}
+                }
+            }
+        }finally{$pen.Dispose();$green.Dispose();$white.Dispose()}
+        $x+=$icon+$gap
+    }
+    $color=if($state.Style -eq 'grey'){[Drawing.ColorTranslator]::FromHtml('#12324F')}else{[Drawing.Color]::White}
+    $shadow=if($state.Style -eq 'grey'){0}else{110}
+    Write-ShadowText -Graphics $Graphics -Text $state.Text -Font $font -Rect ([Drawing.RectangleF]::new($x,0,[float]($w-$x),[float]$h)) -Color $color -ShadowAlpha $shadow
+}
+
+function New-PillButton {
+    param([Windows.Forms.Control]$Parent,[string]$Name,[string]$Text,[string]$Style,[string]$Icon,[int]$X,[int]$Y,[int]$Width,[int]$Height=44)
+    $button=[Windows.Forms.Label]::new(); $button.Name=$Name; $button.Text=''; $button.Location=[Drawing.Point]::new($X,$Y); $button.Size=[Drawing.Size]::new($Width,$Height)
+    $button.BackColor=[Drawing.Color]::Transparent; $button.Cursor=[Windows.Forms.Cursors]::Hand; $button.Font=[Drawing.Font]::new('Segoe UI Semibold',11)
+    $script:PillButtonState[$Name]=@{Style=$Style;Icon=$Icon;Text=$Text;Hover=$false}
+    Set-ControlDoubleBuffered $button
+    $button.Add_Paint({param($sender,$e) Invoke-PillButtonPaint -Control $sender -Graphics $e.Graphics})
+    $button.Add_MouseEnter({$script:PillButtonState[$this.Name].Hover=$true;$this.Invalidate()})
+    $button.Add_MouseLeave({$script:PillButtonState[$this.Name].Hover=$false;$this.Invalidate()})
+    $Parent.Controls.Add($button)
+    return $button
+}
+
+function Get-WlanBackupBase {
+    # Seit 1.24: WLAN-Sicherungen liegen im Kunden-Termin (<Termin>\WLAN-Profile); ohne Termin die alte Ablage.
+    if ($script:Visit -and $script:Visit.VisitDir) { return (Join-Path $script:Visit.VisitDir 'WLAN-Profile') }
+    return (Get-WlanLegacyBase)
+}
+
+function Get-WlanRestoreSources {
+    # Ordner mit WLAN-Sicherungen für das Zurückspielen: alle Termine des aktuellen Kunden, danach die alte Ablage.
+    $sources = @()
+    if ($script:Visit -and $script:Visit.VisitDir) {
+        $customerDir = Split-Path -Parent $script:Visit.VisitDir
+        foreach ($visitDir in @(Get-ChildItem -LiteralPath $customerDir -Directory -ErrorAction SilentlyContinue)) {
+            $candidate = Join-Path $visitDir.FullName 'WLAN-Profile'
+            if (Test-Path -LiteralPath $candidate -PathType Container) { $sources += [pscustomobject]@{ Path = $candidate; Customer = $true; Visit = $visitDir.Name } }
+        }
+    }
+    $legacy = Get-WlanLegacyBase
+    if (Test-Path -LiteralPath $legacy -PathType Container) { $sources += [pscustomobject]@{ Path = $legacy; Customer = $false; Visit = '' } }
+    return $sources
+}
+
+function Get-WlanLegacyBase {
+    # Alte Ablage wie der WLAN-Profil-Manager (.bat/.exe): <Laufwerk, von dem das Kit läuft>\Datensicherung\WLAN-Profile.
+    # Läuft das Kit vom Windows-Laufwerk, wird die Datenpartition des WinLiveStick bevorzugt (falls angesteckt).
+    $root = [IO.Path]::GetPathRoot($PSScriptRoot)
+    if ($root.TrimEnd('\') -ieq $env:SystemDrive) { $root = Get-RegistryBackupRoot }
+    return (Join-Path $root 'Datensicherung\WLAN-Profile')
+}
+
+# =====================================================================================
+# Aufgabenfenster (Stil wie das Datenumzug-Werkzeug): JEDE Kit-Aufgabe läuft in EINEM Fenster –
+# links der Ablauf, rechts Seiten für die Rückfragen (Auswahlzeilen, Häkchen, Texteingabe), danach
+# Ablauf mit Live-Protokoll und Ergebnis im selben Fenster. Keine MessageBox-Ketten mehr.
+# Neue Aufgaben (auch künftig integrierte Werkzeuge): in Get-TaskWizard Seiten + Build (Worker-Parameter)
+# bzw. Launch (öffnet ein Windows-Programm) festlegen.
+# Seite = Hashtable: Nav, Title, Text (String oder {param($ctx)}), Kind info|choice|check|text, Key,
+#   Items (@{Title;Sub;Short;Badge;BadgeKind green|orange|grey;Value;Checked;Disabled;Browse=<Beschreibung>}),
+#   Default (Index), Init {param($ctx,$page)} (füllt Items/Text; $page.Error = Abbruchgrund), Skip {param($ctx)},
+#   Validate {param($ctx)} -> Fehlertext, MustEqual (Bestätigungswort), Value (Vorgabe Text), AllowEmpty, NextText.
+# Skriptblöcke arbeiten nur mit $ctx, $page und $script:-Werten (keine Closures: GetNewClosure verbiegt $script:).
+# =====================================================================================
+$script:Tw = $null
+$script:TwFonts = @{}
+$script:TwButtons = @{}
+$script:TwCol = @{Text='#12324F';Muted='#5B7089';Blue='#1F74DA';Green='#1A8F4C';Red='#C8372D';Orange='#B86A00';Line='#D6E1EE';Soft='#F4F8FC';Hover='#EAF3FE';Sel='#E1EEFF'}
+
+function Get-TwColor {
+    param([string]$Name,[int]$Alpha=255)
+    $hex=if($script:TwCol.ContainsKey($Name)){$script:TwCol[$Name]}else{$Name}
+    $c=[Drawing.ColorTranslator]::FromHtml($hex); if($Alpha -lt 255){[Drawing.Color]::FromArgb($Alpha,$c)}else{$c}
+}
+function Get-TwPx { param([double]$Value) [int][Math]::Round($Value*$script:Tw.Scale) }
+function Get-TwPf { param([double]$Value) [float]($Value*$script:Tw.Scale) }
+function Get-TwFont {
+    # Schriftgröße in Punkt bei 100 %, umgerechnet in Pixel des skalierten Fensters.
+    param([double]$Size=10,[string]$Style='Regular',[string]$Name='Segoe UI')
+    $key='{0}|{1}|{2}|{3}' -f $Name,$Size,$Style,$script:Tw.Scale
+    if(-not $script:TwFonts.ContainsKey($key)){$script:TwFonts[$key]=[Drawing.Font]::new($Name,[float]($Size*96/72*$script:Tw.Scale),[Drawing.FontStyle]$Style,[Drawing.GraphicsUnit]::Pixel)}
+    return $script:TwFonts[$key]
+}
+function Write-TwText {
+    param([Drawing.Graphics]$Graphics,[string]$Text,[Drawing.Font]$Font,[Drawing.Color]$Color,[float]$X,[float]$Y,[float]$Width,[float]$Height,[string]$Align='Near',[string]$VAlign='Center',[switch]$Wrap)
+    $format=[Drawing.StringFormat]::new(); $format.Alignment=[Drawing.StringAlignment]$Align; $format.LineAlignment=[Drawing.StringAlignment]$VAlign
+    # Umbrochen: nur ganze Zeilen zeichnen (LineLimit), Rest mit "…" kürzen.
+    $format.Trimming=[Drawing.StringTrimming]::EllipsisWord; $format.FormatFlags=if($Wrap){[Drawing.StringFormatFlags]::LineLimit}else{[Drawing.StringFormatFlags]::NoWrap}
+    if(-not $Wrap){$format.Trimming=[Drawing.StringTrimming]::EllipsisCharacter}
+    $Graphics.TextRenderingHint=[Drawing.Text.TextRenderingHint]::AntiAlias
+    $brush=[Drawing.SolidBrush]::new($Color)
+    try{$Graphics.DrawString($Text,$Font,$brush,[Drawing.RectangleF]::new($X,$Y,$Width,$Height),$format)}finally{$brush.Dispose();$format.Dispose()}
+}
+function Measure-TwText {
+    # Höhe eines umbrochenen Textes in Pixeln (gleiche Messung wie beim Zeichnen).
+    param([string]$Text,[Drawing.Font]$Font,[int]$Width)
+    if(-not $Text){return 0}
+    if(-not $script:TwMeasure){$script:TwMeasureBitmap=[Drawing.Bitmap]::new(4,4); $script:TwMeasure=[Drawing.Graphics]::FromImage($script:TwMeasureBitmap)}
+    $script:TwMeasure.TextRenderingHint=[Drawing.Text.TextRenderingHint]::AntiAlias
+    return [int][Math]::Ceiling($script:TwMeasure.MeasureString($Text,$Font,[Math]::Max(20,$Width)).Height)
+}
+
+function New-TwLabel {
+    param([Windows.Forms.Control]$Parent,[double]$X,[double]$Y,[double]$Width,[double]$Height,[double]$Size=10,[string]$Style='Regular',[string]$Color='Text',[string]$Font='Segoe UI')
+    $label=[Windows.Forms.Label]::new(); $label.UseMnemonic=$false; $label.AutoSize=$false
+    $label.Location=[Drawing.Point]::new((Get-TwPx $X),(Get-TwPx $Y)); $label.Size=[Drawing.Size]::new((Get-TwPx $Width),(Get-TwPx $Height))
+    $label.Font=Get-TwFont $Size $Style $Font; $label.ForeColor=Get-TwColor $Color; $label.BackColor=[Drawing.Color]::White
+    $Parent.Controls.Add($label); return $label
+}
+
+function New-TwButton {
+    # Pillen-Knopf (blau/grün/grau) wie im Datenumzug; deaktiviert = grau mit blasser Schrift.
+    param([Windows.Forms.Control]$Parent,[string]$Name,[string]$Text,[string]$Style,[double]$X,[double]$Y,[double]$Width,[double]$Height=42,[double]$FontSize=10.5)
+    $button=[Windows.Forms.Label]::new(); $button.Name=$Name; $button.Text=''; $button.Location=[Drawing.Point]::new((Get-TwPx $X),(Get-TwPx $Y)); $button.Size=[Drawing.Size]::new((Get-TwPx $Width),(Get-TwPx $Height))
+    $button.BackColor=[Drawing.Color]::White; $button.Cursor=[Windows.Forms.Cursors]::Hand; $button.Font=Get-TwFont $FontSize 'Regular' 'Segoe UI Semibold'
+    $script:TwButtons[$Name]=@{Text=$Text;Style=$Style;Hover=$false}
+    Set-ControlDoubleBuffered $button
+    $button.Add_Paint({
+        param($sender,$e)
+        $state=$script:TwButtons[$sender.Name]; $on=$sender.Enabled
+        Invoke-PillPaint -Graphics $e.Graphics -Width $sender.ClientSize.Width -Height $sender.ClientSize.Height -Style $(if($on){$state.Style}else{'grey'}) -Hover ($state.Hover -and $on)
+        $ink=if(-not $on){Get-TwColor '#8A9BB0'}elseif($state.Style -eq 'grey'){Get-TwColor 'Text'}else{[Drawing.Color]::White}
+        Write-TwText -Graphics $e.Graphics -Text $state.Text -Font $sender.Font -Color $ink -X 0 -Y 0 -Width ([float]$sender.ClientSize.Width) -Height ([float]$sender.ClientSize.Height) -Align 'Center'
+    })
+    $button.Add_MouseEnter({$script:TwButtons[$this.Name].Hover=$true;$this.Invalidate()})
+    $button.Add_MouseLeave({$script:TwButtons[$this.Name].Hover=$false;$this.Invalidate()})
+    $button.Add_EnabledChanged({$this.Cursor=if($this.Enabled){[Windows.Forms.Cursors]::Hand}else{[Windows.Forms.Cursors]::Default};$this.Invalidate()})
+    $Parent.Controls.Add($button); return $button
+}
+function Set-TwButton {
+    param([Windows.Forms.Control]$Button,[string]$Text,[string]$Style,$Enabled,$Visible)
+    $state=$script:TwButtons[$Button.Name]
+    if($PSBoundParameters.ContainsKey('Text')){$state.Text=$Text}
+    if($PSBoundParameters.ContainsKey('Style')){$state.Style=$Style}
+    if($null -ne $Enabled){$Button.Enabled=[bool]$Enabled}
+    if($null -ne $Visible){$Button.Visible=[bool]$Visible}
+    $Button.Invalidate()
+}
+
+function Add-TwCard {
+    param([Drawing.Graphics]$Graphics,[double]$X,[double]$Y,[double]$Width,[double]$Height)
+    $radius=Get-TwPf 16
+    for($i=8;$i -ge 1;$i--){
+        $rect=[Drawing.RectangleF]::new((Get-TwPf ($X-$i*0.6)),(Get-TwPf ($Y+$i*0.7)),(Get-TwPf ($Width+$i*1.2)),(Get-TwPf ($Height+$i*0.6)))
+        $path=New-RoundedPath -Rect $rect -Radius ([float]($radius+$i)); $brush=[Drawing.SolidBrush]::new([Drawing.Color]::FromArgb(7,20,50,90))
+        try{$Graphics.FillPath($brush,$path)}finally{$brush.Dispose();$path.Dispose()}
+    }
+    $rect=[Drawing.RectangleF]::new((Get-TwPf $X),(Get-TwPf $Y),(Get-TwPf $Width),(Get-TwPf $Height))
+    $path=New-RoundedPath -Rect $rect -Radius $radius
+    $brush=[Drawing.SolidBrush]::new([Drawing.Color]::White); $pen=[Drawing.Pen]::new((Get-TwColor '#D3DEEA'),[float]1)
+    try{$Graphics.FillPath($brush,$path);$Graphics.DrawPath($pen,$path)}finally{$brush.Dispose();$pen.Dispose();$path.Dispose()}
+}
+
+function New-TwBackground {
+    # Kopfband (Aufgabe + Beschreibung), heller Körper, Karte "Ablauf" links und Inhaltskarte rechts.
+    param([int]$Width,[int]$Height,[string]$Title,[string]$Subtitle)
+    $bitmap=[Drawing.Bitmap]::new($Width,$Height,[Drawing.Imaging.PixelFormat]::Format32bppPArgb)
+    $g=[Drawing.Graphics]::FromImage($bitmap)
+    try{
+        $g.SmoothingMode=[Drawing.Drawing2D.SmoothingMode]::AntiAlias; $g.PixelOffsetMode=[Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+        $w=[float]$Width; $h=[float]$Height; $hh=Get-TwPf 92
+        $body=[Drawing.Drawing2D.LinearGradientBrush]::new([Drawing.RectangleF]::new(0,0,$w,$h),(Get-TwColor '#F1F6FC'),(Get-TwColor '#D5E2F0'),[float]90); $g.FillRectangle($body,[float]0,[float]0,$w,$h); $body.Dispose()
+        $head=[Drawing.Drawing2D.LinearGradientBrush]::new([Drawing.RectangleF]::new(0,0,$w,$hh),(Get-TwColor '#0D3770'),(Get-TwColor '#2E86DF'),[float]0); $g.FillRectangle($head,[float]0,[float]0,$w,$hh); $head.Dispose()
+        $glow=[Drawing.SolidBrush]::new([Drawing.Color]::FromArgb(16,255,255,255))
+        $g.FillEllipse($glow,[float]($w*0.55),[float](-$hh*1.1),[float]($hh*2.6),[float]($hh*2.6)); $g.FillEllipse($glow,[float]($w*0.82),[float](-$hh*0.5),[float]($hh*1.7),[float]($hh*1.7)); $glow.Dispose()
+        $gloss=[Drawing.Drawing2D.LinearGradientBrush]::new([Drawing.RectangleF]::new(0,0,$w,[float]($hh/2+1)),[Drawing.Color]::FromArgb(38,255,255,255),[Drawing.Color]::FromArgb(0,255,255,255),[float]90); $g.FillRectangle($gloss,[float]0,[float]0,$w,[float]($hh/2)); $gloss.Dispose()
+        $shade=[Drawing.Drawing2D.LinearGradientBrush]::new([Drawing.RectangleF]::new(0,$hh,$w,(Get-TwPf 10)),[Drawing.Color]::FromArgb(45,10,40,80),[Drawing.Color]::FromArgb(0,10,40,80),[float]90); $g.FillRectangle($shade,[float]0,$hh,$w,(Get-TwPf 9)); $shade.Dispose()
+        Write-TwText -Graphics $g -Text $Title -Font (Get-TwFont 21 'Regular' 'Segoe UI Light') -Color ([Drawing.Color]::White) -X (Get-TwPf 28) -Y (Get-TwPf 6) -Width (Get-TwPf 940) -Height (Get-TwPf 44)
+        Write-TwText -Graphics $g -Text $Subtitle -Font (Get-TwFont 9.5) -Color ([Drawing.Color]::FromArgb(228,255,255,255)) -X (Get-TwPf 31) -Y (Get-TwPf 48) -Width (Get-TwPf 940) -Height (Get-TwPf 40) -VAlign 'Near' -Wrap
+        Add-TwCard -Graphics $g -X 24 -Y 112 -Width 240 -Height 548
+        Add-TwCard -Graphics $g -X 284 -Y 112 -Width 692 -Height 548
+        Write-TwText -Graphics $g -Text 'ABLAUF' -Font (Get-TwFont 9 'Regular' 'Segoe UI Semibold') -Color (Get-TwColor 'Muted') -X (Get-TwPf 46) -Y (Get-TwPf 124) -Width (Get-TwPf 200) -Height (Get-TwPf 22)
+    }finally{$g.Dispose()}
+    return $bitmap
+}
+
+# ---- Ablauf links ------------------------------------------------------------------
+function Get-TwVisiblePages {
+    $tw=$script:Tw
+    return @(for($i=0;$i -lt $tw.Pages.Count;$i++){$page=$tw.Pages[$i]; if(-not $page.Skip -or -not (& $page.Skip $tw.Ctx)){$i}})
+}
+function Get-TwPageSummary {
+    param($Page)
+    $ctx=$script:Tw.Ctx
+    switch($Page.Kind){
+        'choice'{if($null -ne $Page.Selected -and $Page.Selected -ge 0 -and $Page.Selected -lt @($Page.Items).Count){$item=$Page.Items[$Page.Selected]; if($item.Short){return [string]$item.Short}; return [string]$item.Title}; return ''}
+        'check'{if(-not $Page.Initialized -and $Page.Init){return ''}; $all=@($Page.Items | Where-Object {$null -ne $_ -and -not $_.Disabled}); if(-not $all.Count){return ''}; return ('{0} von {1} gewählt' -f @($all | Where-Object {$_.Checked}).Count,$all.Count)}
+        'text'{$value=[string]$ctx[$Page.Key]; if($Page.MustEqual){if($value -ceq $Page.MustEqual){return 'bestätigt'}else{return ''}}; return $value}
+        default{return ''}
+    }
+}
+function Invoke-TwNavPaint {
+    param([Windows.Forms.Control]$Control,[Drawing.Graphics]$Graphics)
+    $entry=$Control.Tag; $w=[float]$Control.ClientSize.Width; $h=[float]$Control.ClientSize.Height
+    $Graphics.SmoothingMode=[Drawing.Drawing2D.SmoothingMode]::AntiAlias
+    if($entry.Active -or ($entry.Hover -and $entry.Clickable)){
+        $path=New-RoundedPath -Rect ([Drawing.RectangleF]::new(0.5,0.5,[float]($w-1),[float]($h-1))) -Radius (Get-TwPf 12)
+        $fill=[Drawing.SolidBrush]::new($(if($entry.Active){Get-TwColor 'Sel'}else{Get-TwColor 'Hover'}))
+        try{$Graphics.FillPath($fill,$path)}finally{$fill.Dispose();$path.Dispose()}
+        if($entry.Active){
+            $bar=New-RoundedPath -Rect ([Drawing.RectangleF]::new(0,[float]($h*0.22),(Get-TwPf 4),[float]($h*0.56))) -Radius (Get-TwPf 2)
+            $barBrush=[Drawing.SolidBrush]::new((Get-TwColor 'Blue')); try{$Graphics.FillPath($barBrush,$bar)}finally{$barBrush.Dispose();$bar.Dispose()}
+        }
+    }
+    $d=Get-TwPf 28; $cx=Get-TwPf 12; $cy=[float](($h-$d)/2)
+    $circle=[Drawing.RectangleF]::new($cx,$cy,$d,$d)
+    $c1,$c2=if($entry.Failed){'#FF9C8F','#C8372D'}elseif($entry.Done){'#8DF5B4','#1FA85A'}elseif($entry.Active){'#6CC4FF','#1F74DA'}else{'#F2F6FA','#C9D6E5'}
+    $ball=[Drawing.Drawing2D.LinearGradientBrush]::new($circle,(Get-TwColor $c1),(Get-TwColor $c2),[float]90)
+    $ring=[Drawing.Pen]::new([Drawing.Color]::FromArgb(190,255,255,255),(Get-TwPf 1.2))
+    try{$Graphics.FillEllipse($ball,$circle);$Graphics.DrawEllipse($ring,$circle)}finally{$ball.Dispose();$ring.Dispose()}
+    if($entry.Done -and -not $entry.Failed){
+        $pen=[Drawing.Pen]::new([Drawing.Color]::White,(Get-TwPf 2.4)); $pen.StartCap='Round'; $pen.EndCap='Round'; $pen.LineJoin='Round'
+        try{$Graphics.DrawLines($pen,[Drawing.PointF[]]@([Drawing.PointF]::new([float]($cx+$d*0.28),[float]($cy+$d*0.52)),[Drawing.PointF]::new([float]($cx+$d*0.44),[float]($cy+$d*0.68)),[Drawing.PointF]::new([float]($cx+$d*0.73),[float]($cy+$d*0.34))))}finally{$pen.Dispose()}
+    } else {
+        $numberColor=if($entry.Active -or $entry.Failed){[Drawing.Color]::White}else{Get-TwColor 'Muted'}
+        Write-TwText -Graphics $Graphics -Text $(if($entry.Failed){'!'}else{[string]$entry.Number}) -Font (Get-TwFont 10.5 'Regular' 'Segoe UI Semibold') -Color $numberColor -X $cx -Y $cy -Width $d -Height $d -Align 'Center'
+    }
+    $tx=[float]($cx+$d+(Get-TwPf 11)); $tw=[float]($w-$tx-(Get-TwPf 6))
+    $titleColor=if($entry.Active -or $entry.Done -or $entry.Clickable){Get-TwColor 'Text'}else{Get-TwColor 'Muted'}
+    if($entry.Sub){
+        Write-TwText -Graphics $Graphics -Text $entry.Title -Font (Get-TwFont 11 'Regular' 'Segoe UI Semibold') -Color $titleColor -X $tx -Y ([float]($h*0.1)) -Width $tw -Height ([float]($h*0.46))
+        Write-TwText -Graphics $Graphics -Text $entry.Sub -Font (Get-TwFont 8.5) -Color (Get-TwColor 'Muted') -X $tx -Y ([float]($h*0.52)) -Width $tw -Height ([float]($h*0.36))
+    } else {
+        Write-TwText -Graphics $Graphics -Text $entry.Title -Font (Get-TwFont 11 'Regular' 'Segoe UI Semibold') -Color $titleColor -X $tx -Y 0 -Width $tw -Height $h
+    }
+}
+function Update-TwNav {
+    $tw=$script:Tw
+    if(-not $tw -or $tw.Form.IsDisposed){return}
+    $entries=New-Object 'System.Collections.Generic.List[object]'
+    foreach($i in (Get-TwVisiblePages)){
+        $page=$tw.Pages[$i]
+        $isActive=($tw.State -eq 'wizard' -and $tw.Cur -eq $i)
+        [void]$entries.Add(@{Title=[string]$page.Nav;Sub=$(if($isActive){''}else{Get-TwPageSummary $page});Page=$i;Active=$isActive;Done=($tw.State -ne 'wizard' -or $i -lt $tw.Cur);Clickable=($tw.State -eq 'wizard' -and $i -lt $tw.Cur);Failed=$false})
+    }
+    $runTitle=if($tw.Def.Launch){'Öffnen'}else{'Ausführen'}
+    [void]$entries.Add(@{Title=$runTitle;Sub=[string]$tw.RunSub;Page=-1;Active=($tw.State -eq 'run');Done=($tw.State -eq 'done');Clickable=$false;Failed=$false})
+    [void]$entries.Add(@{Title='Ergebnis';Sub=[string]$tw.DoneSub;Page=-2;Active=($tw.State -eq 'done' -and -not $tw.Failed);Done=$false;Clickable=$false;Failed=($tw.State -eq 'done' -and $tw.Failed)})
+    $panel=$tw.NavPanel
+    if($tw.NavLabels.Count -ne $entries.Count){
+        foreach($old in $tw.NavLabels){$panel.Controls.Remove($old);$old.Dispose()}
+        $tw.NavLabels=New-Object 'System.Collections.Generic.List[object]'
+        for($i=0;$i -lt $entries.Count;$i++){
+            $navItem=[Windows.Forms.Label]::new(); $navItem.Text=''; $navItem.BackColor=[Drawing.Color]::White
+            $navItem.Location=[Drawing.Point]::new(0,(Get-TwPx ($i*56))); $navItem.Size=[Drawing.Size]::new($panel.ClientSize.Width,(Get-TwPx 52))
+            Set-ControlDoubleBuffered $navItem
+            $navItem.Add_Paint({param($sender,$e) Invoke-TwNavPaint -Control $sender -Graphics $e.Graphics})
+            $navItem.Add_MouseEnter({$this.Tag.Hover=$true;$this.Invalidate()})
+            $navItem.Add_MouseLeave({$this.Tag.Hover=$false;$this.Invalidate()})
+            $navItem.Add_Click({if($this.Tag.Clickable -and -not $script:Tw.Busy){Show-TwPage -Index $this.Tag.Page}})
+            $panel.Controls.Add($navItem); [void]$tw.NavLabels.Add($navItem)
+        }
+    }
+    for($i=0;$i -lt $entries.Count;$i++){
+        $entry=$entries[$i]; $entry.Number=$i+1
+        $entry.Hover=($tw.NavLabels[$i].Tag -and $tw.NavLabels[$i].Tag.Hover)
+        $tw.NavLabels[$i].Tag=$entry
+        $tw.NavLabels[$i].Cursor=if($entry.Clickable){[Windows.Forms.Cursors]::Hand}else{[Windows.Forms.Cursors]::Default}
+        $tw.NavLabels[$i].Invalidate()
+    }
+}
+
+# ---- Auswahlzeilen -----------------------------------------------------------------
+function Invoke-TwRowPaint {
+    param([Windows.Forms.Control]$Control,[Drawing.Graphics]$Graphics)
+    $tw=$script:Tw; $tag=$Control.Tag; $page=$tag.Page
+    if(-not $page -or $tag.Index -ge @($page.Items).Count){return}
+    $item=$page.Items[$tag.Index]
+    $marker=($page.Kind -in @('choice','check')) -and -not $item.Disabled
+    $selected=(($page.Kind -eq 'choice') -and $page.Selected -eq $tag.Index) -or (($page.Kind -eq 'check') -and $item.Checked)
+    $w=[float]$Control.ClientSize.Width; $h=[float]($Control.ClientSize.Height-(Get-TwPf 8))
+    $Graphics.SmoothingMode=[Drawing.Drawing2D.SmoothingMode]::AntiAlias
+    $path=New-RoundedPath -Rect ([Drawing.RectangleF]::new(1,1,[float]($w-3),[float]($h-2))) -Radius (Get-TwPf 12)
+    $back=if($selected){Get-TwColor 'Sel'}elseif($tag.Hover -and $marker){Get-TwColor 'Hover'}elseif($item.Tone -eq 'warn'){Get-TwColor '#FFF6E8'}else{Get-TwColor 'Soft'}
+    $fill=[Drawing.SolidBrush]::new($back)
+    $pen=if($selected){[Drawing.Pen]::new((Get-TwColor 'Blue'),(Get-TwPf 1.8))}elseif($item.Tone -eq 'warn'){[Drawing.Pen]::new((Get-TwColor '#F0C98A'),[float]1)}else{[Drawing.Pen]::new((Get-TwColor 'Line'),[float]1)}
+    try{$Graphics.FillPath($fill,$path);$Graphics.DrawPath($pen,$path)}finally{$fill.Dispose();$pen.Dispose();$path.Dispose()}
+    if($marker){
+        $d=Get-TwPf 18; $rx=Get-TwPf 18; $ry=if($item.Sub){Get-TwPf 14}else{[float](($h-$d)/2)}
+        $ringColor=if($selected){Get-TwColor 'Blue'}else{Get-TwColor '#9FB2C8'}
+        if($page.Kind -eq 'choice'){
+            $ring=[Drawing.Pen]::new($ringColor,(Get-TwPf 1.6)); try{$Graphics.DrawEllipse($ring,$rx,$ry,$d,$d)}finally{$ring.Dispose()}
+            if($selected){$dot=[Drawing.SolidBrush]::new((Get-TwColor 'Blue')); try{$Graphics.FillEllipse($dot,[float]($rx+$d*0.25),[float]($ry+$d*0.25),[float]($d*0.5),[float]($d*0.5))}finally{$dot.Dispose()}}
+        } else {
+            $box=New-RoundedPath -Rect ([Drawing.RectangleF]::new($rx,$ry,$d,$d)) -Radius (Get-TwPf 4)
+            if($selected){$boxFill=[Drawing.SolidBrush]::new((Get-TwColor 'Blue')); try{$Graphics.FillPath($boxFill,$box)}finally{$boxFill.Dispose()}}
+            else{$ring=[Drawing.Pen]::new($ringColor,(Get-TwPf 1.6)); try{$Graphics.DrawPath($ring,$box)}finally{$ring.Dispose()}}
+            $box.Dispose()
+            if($selected){
+                $tick=[Drawing.Pen]::new([Drawing.Color]::White,(Get-TwPf 2.2)); $tick.StartCap='Round'; $tick.EndCap='Round'; $tick.LineJoin='Round'
+                try{$Graphics.DrawLines($tick,[Drawing.PointF[]]@([Drawing.PointF]::new([float]($rx+$d*0.22),[float]($ry+$d*0.52)),[Drawing.PointF]::new([float]($rx+$d*0.43),[float]($ry+$d*0.72)),[Drawing.PointF]::new([float]($rx+$d*0.78),[float]($ry+$d*0.3))))}finally{$tick.Dispose()}
+            }
+        }
+    }
+    if($item.Badge){
+        $font=Get-TwFont 8.5 'Regular' 'Segoe UI Semibold'
+        $badgeWidth=[float]$tag.BadgeWidth; $bh=Get-TwPf 24; $bx=[float]($w-$badgeWidth-(Get-TwPf 16)); $by=if($item.Sub){Get-TwPf 11}else{[float](($h-$bh)/2)}
+        $colors=switch($item.BadgeKind){'green'{'#DDF5E6','#17703C'}'orange'{'#FFEED6','#9A5A00'}'red'{'#FDE3E0','#A52A21'}default{'#E8EEF5','#4F647C'}}
+        $bp=New-RoundedPath -Rect ([Drawing.RectangleF]::new($bx,$by,$badgeWidth,$bh)) -Radius ([float]($bh/2))
+        $bb=[Drawing.SolidBrush]::new((Get-TwColor $colors[0])); try{$Graphics.FillPath($bb,$bp)}finally{$bb.Dispose();$bp.Dispose()}
+        Write-TwText -Graphics $Graphics -Text $item.Badge -Font $font -Color (Get-TwColor $colors[1]) -X $bx -Y $by -Width $badgeWidth -Height $bh -Align 'Center'
+    }
+    $textX=[float]$tag.TextX; $textW=[float]$tag.TextWidth
+    if($item.Sub){
+        Write-TwText -Graphics $Graphics -Text $item.Title -Font (Get-TwFont 11.5 'Regular' 'Segoe UI Semibold') -Color (Get-TwColor 'Text') -X $textX -Y (Get-TwPf 9) -Width $textW -Height (Get-TwPf 26)
+        Write-TwText -Graphics $Graphics -Text $item.Sub -Font (Get-TwFont 9.5) -Color (Get-TwColor 'Muted') -X $textX -Y (Get-TwPf 35) -Width $textW -Height ([float]($h-(Get-TwPf 38))) -VAlign 'Near' -Wrap
+    } else {
+        Write-TwText -Graphics $Graphics -Text $item.Title -Font (Get-TwFont 11.5 'Regular' 'Segoe UI Semibold') -Color (Get-TwColor 'Text') -X $textX -Y 0 -Width $textW -Height $h
+    }
+}
+function Select-TwRow {
+    param([int]$Index)
+    $tw=$script:Tw; if($tw.Busy){return}; $page=$tw.Pages[$tw.Cur]
+    if($Index -lt 0 -or $Index -ge @($page.Items | Where-Object {$null -ne $_}).Count){return}
+    $item=$page.Items[$Index]
+    if($item.Disabled -or $page.Kind -notin @('choice','check')){return}
+    if($page.Kind -eq 'check'){
+        $item.Checked=-not $item.Checked
+        $tw.Ctx[$page.Key]=@($page.Items | Where-Object {$_.Checked -and -not $_.Disabled} | ForEach-Object {$_.Value})
+    } else {
+        if($item.Browse){
+            $path=Show-FolderPicker -Description ([string]$item.Browse) -SelectedPath ([string]$item.Value) -CreateNewFolder $true
+            if(-not $path){return}
+            $item.Value=$path; $item.Sub=$path; $item.Short=$path
+        }
+        $page.Selected=$Index; $tw.Ctx[$page.Key]=$item.Value
+    }
+    $tw.ErrorLabel.Text=''
+    foreach($row in $tw.Content.Controls){$row.Invalidate()}
+    Update-TwNav; Update-TwButtons
+}
+function Add-TwRows {
+    param($Page)
+    $tw=$script:Tw; $panel=$tw.Content
+    $items=@($Page.Items | Where-Object {$null -ne $_}); if(-not $items.Count){return}
+    $width=$panel.ClientSize.Width-(Get-TwPx 2)
+    $subFont=Get-TwFont 9.5; $badgeFont=Get-TwFont 8.5 'Regular' 'Segoe UI Semibold'
+    $layouts=@()
+    foreach($pass in 1,2){
+        $layouts=@(); $total=0
+        foreach($item in $items){
+            $marker=($Page.Kind -in @('choice','check')) -and -not $item.Disabled
+            $textX=if($marker){Get-TwPx 50}else{Get-TwPx 18}
+            $badgeWidth=0; if($item.Badge){$badgeWidth=[int]($tw.Measure.MeasureString([string]$item.Badge,$badgeFont).Width+(Get-TwPx 18))}
+            $textWidth=$width-$textX-$(if($badgeWidth){$badgeWidth+(Get-TwPx 28)}else{Get-TwPx 14})
+            $height=Get-TwPx 62
+            if($item.Sub){$height=[Math]::Max($height,(Get-TwPx 46)+(Measure-TwText -Text ([string]$item.Sub) -Font $subFont -Width $textWidth))}
+            $height+=Get-TwPx 8
+            $layouts+=@{TextX=$textX;TextWidth=$textWidth;BadgeWidth=$badgeWidth;Height=$height}; $total+=$height
+        }
+        if($pass -eq 1 -and $total -gt $panel.ClientSize.Height){$width-=[Windows.Forms.SystemInformation]::VerticalScrollBarWidth+(Get-TwPx 2)}else{break}
+    }
+    $y=0
+    for($i=0;$i -lt $items.Count;$i++){
+        $layout=$layouts[$i]
+        $row=[Windows.Forms.Label]::new(); $row.Text=''; $row.BackColor=[Drawing.Color]::White
+        $row.Location=[Drawing.Point]::new(0,$y); $row.Size=[Drawing.Size]::new($width,$layout.Height); $y+=$layout.Height
+        $row.Tag=@{Page=$Page;Index=$i;Hover=$false;TextX=$layout.TextX;TextWidth=$layout.TextWidth;BadgeWidth=$layout.BadgeWidth}
+        if(($Page.Kind -in @('choice','check')) -and -not $items[$i].Disabled){$row.Cursor=[Windows.Forms.Cursors]::Hand}
+        Set-ControlDoubleBuffered $row
+        $row.Add_Paint({param($sender,$e) Invoke-TwRowPaint -Control $sender -Graphics $e.Graphics})
+        $row.Add_MouseEnter({$this.Tag.Hover=$true;$this.Invalidate()})
+        $row.Add_MouseLeave({$this.Tag.Hover=$false;$this.Invalidate()})
+        $row.Add_Click({Select-TwRow -Index $this.Tag.Index})
+        $row.Add_DoubleClick({
+            $page=$script:Tw.Pages[$script:Tw.Cur]
+            if($page.Kind -eq 'choice' -and -not $page.Items[$this.Tag.Index].Browse -and $script:Tw.Next.Enabled){Invoke-TwNext}
+        })
+        $panel.Controls.Add($row)
+    }
+}
+
+# ---- Seiten ------------------------------------------------------------------------
+function Set-TwPageText {
+    # Erklärungstext oben; der Inhaltsbereich beginnt direkt darunter.
+    param([string]$Text)
+    $tw=$script:Tw
+    $tw.TextLabel.Text=$Text
+    $height=[Math]::Min((Get-TwPx 250),(Measure-TwText -Text $Text -Font $tw.TextLabel.Font -Width $tw.TextLabel.Width)+(Get-TwPx 6))
+    $tw.TextLabel.Height=[Math]::Max(0,$height)
+    $top=$tw.TextLabel.Top+$tw.TextLabel.Height+$(if($Text){Get-TwPx 12}else{0})
+    $tw.Content.Top=$top; $tw.Content.Height=[Math]::Max((Get-TwPx 60),(Get-TwPx 556)-$top)
+}
+function Clear-TwContent {
+    $panel=$script:Tw.Content
+    $panel.AutoScrollPosition=[Drawing.Point]::new(0,0)
+    foreach($old in @($panel.Controls)){$panel.Controls.Remove($old);$old.Dispose()}
+}
+function Show-TwPage {
+    param([int]$Index)
+    $tw=$script:Tw; $page=$tw.Pages[$Index]; $tw.Cur=$Index; $tw.State='wizard'
+    $tw.ErrorLabel.Text=''; $tw.TitleLabel.ForeColor=Get-TwColor 'Text'
+    if(-not $page.Initialized){
+        $page.Error=$null
+        if($page.Init){
+            $tw.TitleLabel.Text=[string]$page.Title; Set-TwPageText 'Bitte warten – die Angaben werden ermittelt …'; Clear-TwContent
+            foreach($button in $tw.Back,$tw.Next){$button.Enabled=$false}
+            Update-TwNav; $tw.Form.Cursor=[Windows.Forms.Cursors]::WaitCursor; $tw.Form.Refresh(); [Windows.Forms.Application]::DoEvents()
+            # Während der Ermittlung keine weiteren Klicks verarbeiten (DoEvents würde sie sonst mitten hinein ausführen).
+            $tw.Busy=$true
+            try{& $page.Init $tw.Ctx $page | Out-Null}catch{$page.Error=$_.Exception.Message}
+            finally{$tw.Busy=$false; if(-not $tw.Form.IsDisposed){$tw.Form.Cursor=[Windows.Forms.Cursors]::Default}}
+            if($tw.Form.IsDisposed){return}
+        }
+        $page.Initialized=$true
+        if($page.Kind -eq 'choice'){
+            # Auswahl wiederherstellen (gleicher Wert wie zuvor) oder Vorgabe übernehmen.
+            $page.Selected=-1; $items=@($page.Items | Where-Object {$null -ne $_})
+            if($tw.Ctx.ContainsKey($page.Key) -and $null -ne $tw.Ctx[$page.Key]){for($i=0;$i -lt $items.Count;$i++){if(-not $items[$i].Browse -and -not $items[$i].Disabled -and [string]$items[$i].Value -eq [string]$tw.Ctx[$page.Key]){$page.Selected=$i;break}}}
+            if($page.Selected -lt 0 -and $null -ne $page.Default -and $page.Default -ge 0 -and $page.Default -lt $items.Count -and -not $items[$page.Default].Disabled){$page.Selected=[int]$page.Default}
+            $tw.Ctx[$page.Key]=if($page.Selected -ge 0){$items[$page.Selected].Value}else{$null}
+        }
+        if($page.Kind -eq 'check'){$tw.Ctx[$page.Key]=@($page.Items | Where-Object {$_.Checked -and -not $_.Disabled} | ForEach-Object {$_.Value})}
+        if($page.Kind -eq 'text' -and -not $tw.Ctx.ContainsKey($page.Key)){$tw.Ctx[$page.Key]=[string]$page.Value}
+    }
+    $tw.TitleLabel.Text=[string]$page.Title
+    $text=if($page.Text -is [scriptblock]){[string](& $page.Text $tw.Ctx)}else{[string]$page.Text}
+    Set-TwPageText $text
+    Clear-TwContent
+    if($page.Kind -eq 'text'){
+        $box=[Windows.Forms.TextBox]::new(); $box.Font=Get-TwFont 13; $box.Location=[Drawing.Point]::new((Get-TwPx 2),(Get-TwPx 4)); $box.Width=$tw.Content.ClientSize.Width-(Get-TwPx 8)
+        $box.Text=[string]$tw.Ctx[$page.Key]
+        $box.Add_TextChanged({$page=$script:Tw.Pages[$script:Tw.Cur]; $script:Tw.Ctx[$page.Key]=$this.Text; $script:Tw.ErrorLabel.Text=''; Update-TwButtons})
+        $box.Add_KeyDown({param($sender,$e) if($e.KeyCode -eq 'Return'){$e.SuppressKeyPress=$true; if($script:Tw.Next.Enabled){Invoke-TwNext}}})
+        $tw.Content.Controls.Add($box)
+        if($page.Hint){$hint=[Windows.Forms.Label]::new(); $hint.UseMnemonic=$false; $hint.Font=Get-TwFont 9.5; $hint.ForeColor=Get-TwColor 'Muted'; $hint.BackColor=[Drawing.Color]::White; $hint.Location=[Drawing.Point]::new((Get-TwPx 2),$box.Bottom+(Get-TwPx 8)); $hint.Size=[Drawing.Size]::new($box.Width,(Get-TwPx 60)); $hint.Text=[string]$page.Hint; $tw.Content.Controls.Add($hint)}
+        $box.Select(); $box.SelectionStart=$box.TextLength
+    } else {
+        Add-TwRows $page
+    }
+    if($page.Error){$tw.ErrorLabel.Text=[string]$page.Error}
+    Update-TwNav; Update-TwButtons
+}
+function Test-TwPageReady {
+    param($Page)
+    $ctx=$script:Tw.Ctx
+    switch($Page.Kind){
+        'choice'{return ($null -ne $Page.Selected -and $Page.Selected -ge 0)}
+        'check'{return ([bool]$Page.AllowEmpty -or @($ctx[$Page.Key]).Count -gt 0)}
+        'text'{$value=[string]$ctx[$Page.Key]; if($Page.MustEqual){return ($value -ceq $Page.MustEqual)}; return ([bool]$Page.AllowEmpty -or $value.Trim().Length -gt 0)}
+        default{return $true}
+    }
+}
+function Update-TwButtons {
+    $tw=$script:Tw
+    if(-not $tw -or $tw.Form.IsDisposed){return}
+    switch($tw.State){
+        'wizard'{
+            $page=$tw.Pages[$tw.Cur]; $visible=Get-TwVisiblePages
+            $later=@($visible | Where-Object {$_ -gt $tw.Cur}); $earlier=@($visible | Where-Object {$_ -lt $tw.Cur})
+            $nextText=if($later.Count){'Weiter'}elseif($page.NextText){[string]$page.NextText}elseif($tw.Def.Launch){'Öffnen'}else{'Starten'}
+            Set-TwButton $tw.Cancel -Text 'Abbrechen' -Style 'grey' -Enabled $true -Visible $true
+            Set-TwButton $tw.Back -Text 'Zurück' -Style 'grey' -Enabled $true -Visible ($earlier.Count -gt 0)
+            Set-TwButton $tw.Next -Text $nextText -Style $(if($later.Count){'blue'}else{'green'}) -Enabled ((-not $page.Error) -and (Test-TwPageReady $page)) -Visible $true
+        }
+        'run'{
+            Set-TwButton $tw.Cancel -Text 'Ausblenden' -Style 'grey' -Enabled $true -Visible $true
+            Set-TwButton $tw.Back -Visible $false
+            Set-TwButton $tw.Next -Text 'Läuft …' -Style 'blue' -Enabled $false -Visible $true
+        }
+        'done'{
+            Set-TwButton $tw.Cancel -Text 'Protokoll öffnen' -Style 'grey' -Enabled $true -Visible ([bool]$tw.LogPath)
+            Set-TwButton $tw.Back -Visible $false
+            Set-TwButton $tw.Next -Text 'Fertig' -Style 'green' -Enabled $true -Visible $true
+        }
+    }
+}
+function Invoke-TwNext {
+    $tw=$script:Tw
+    if(-not $tw -or $tw.Form.IsDisposed -or $tw.Busy){return}
+    if($tw.State -eq 'done'){$tw.Form.Close(); return}
+    if($tw.State -ne 'wizard' -or -not $tw.Next.Enabled){return}
+    $page=$tw.Pages[$tw.Cur]
+    if($page.Validate){
+        $message=$null; try{$message=& $page.Validate $tw.Ctx}catch{$message=$_.Exception.Message}
+        if($message){$tw.ErrorLabel.Text=[string]$message; return}
+    }
+    # Spätere Seiten neu ermitteln (Angaben können von dieser Seite abhängen).
+    for($j=$tw.Cur+1;$j -lt $tw.Pages.Count;$j++){$tw.Pages[$j].Initialized=$false}
+    $later=@(Get-TwVisiblePages | Where-Object {$_ -gt $tw.Cur})
+    if($later.Count){Show-TwPage -Index $later[0]}else{Start-TwRun}
+}
+function Invoke-TwBack {
+    $tw=$script:Tw
+    if($tw.State -ne 'wizard' -or $tw.Busy){return}
+    $earlier=@(Get-TwVisiblePages | Where-Object {$_ -lt $tw.Cur})
+    if($earlier.Count){Show-TwPage -Index $earlier[-1]}
+}
+
+# ---- Ablauf und Ergebnis -----------------------------------------------------------
+function Invoke-TwBarPaint {
+    param([Windows.Forms.Control]$Control,[Drawing.Graphics]$Graphics)
+    $w=[float]$Control.ClientSize.Width; $h=[float]$Control.ClientSize.Height
+    $Graphics.SmoothingMode=[Drawing.Drawing2D.SmoothingMode]::AntiAlias
+    $trackPath=New-RoundedPath -Rect ([Drawing.RectangleF]::new(0.5,0.5,[float]($w-1),[float]($h-1))) -Radius ([float](($h-1)/2))
+    $track=[Drawing.SolidBrush]::new((Get-TwColor '#E2EAF3')); try{$Graphics.FillPath($track,$trackPath)}finally{$track.Dispose()}
+    $tw=$script:Tw
+    if($tw.State -eq 'run'){$segment=$w*0.28; $x=[float](($w+$segment)*$tw.Phase-$segment); $fillWidth=[float]$segment; $hex=@('#7DCBFF','#2F8FF0','#1F74DA','#3A92F0')}
+    else{$x=[float]0; $fillWidth=$w; $hex=if($tw.Failed){@('#FF9C8F','#E0574B','#C8372D','#D9483D')}else{@('#8DF5B4','#2FC46E','#1FA85A','#2BBB68')}}
+    if($fillWidth -ge $h){
+        $rect=[Drawing.RectangleF]::new([float]($x+0.5),0.5,[float]($fillWidth-1),[float]($h-1))
+        $path=New-RoundedPath -Rect $rect -Radius ([float](($h-1)/2))
+        $colors=[Drawing.Color[]]@($hex | ForEach-Object {Get-TwColor $_})
+        $brush=[Drawing.Drawing2D.LinearGradientBrush]::new([Drawing.RectangleF]::new($rect.X,-1,[Math]::Max(1,$rect.Width),[float]($h+2)),$colors[0],$colors[3],[float]90)
+        $blend=[Drawing.Drawing2D.ColorBlend]::new(4); $blend.Colors=$colors; $blend.Positions=[single[]]@(0,0.48,0.52,1); $brush.InterpolationColors=$blend
+        try{$Graphics.SetClip($trackPath);$Graphics.FillPath($brush,$path);$Graphics.ResetClip()}finally{$brush.Dispose();$path.Dispose()}
+    }
+    $trackPath.Dispose()
+}
+function Get-TwLineColor {
+    param([string]$Line)
+    if($Line -cmatch '\bFEHLER\b|Fehler:|fehlgeschlagen|Startfehler'){return Get-TwColor 'Red'}
+    if($Line -cmatch 'WARNUNG|Warnung|ACHTUNG'){return Get-TwColor 'Orange'}
+    if($Line -cmatch 'HINWEIS|BEFUND|EMPFEHLUNG|Empfehlung'){return Get-TwColor 'Blue'}
+    if($Line -match 'erfolgreich|abgeschlossen|\bOK\b'){return Get-TwColor 'Green'}
+    return Get-TwColor 'Text'
+}
+function Add-TwLogText {
+    # Neue Protokollzeilen farbig anhängen (große Blöcke ungefärbt, damit Robocopy-Ausgaben das Fenster nicht bremsen).
+    param([string]$Text)
+    $tw=$script:Tw
+    if(-not $Text -or -not $tw -or -not $tw.Log -or $tw.Log.IsDisposed){return}
+    $box=$tw.Log
+    if($box.TextLength -gt 400000){$box.Select(0,150000); $box.ReadOnly=$false; $box.SelectedText=''; $box.ReadOnly=$true}
+    $lines=$Text -split "`r?`n"; if($lines.Count -and $lines[-1] -eq ''){$lines=$lines[0..($lines.Count-2)]}
+    if($lines.Count -gt 150){$box.SelectionStart=$box.TextLength; $box.SelectionLength=0; $box.SelectionColor=Get-TwColor 'Text'; $box.AppendText(($lines -join "`n")+"`n")}
+    else{foreach($line in $lines){$box.SelectionStart=$box.TextLength; $box.SelectionLength=0; $box.SelectionColor=Get-TwLineColor $line; $box.AppendText($line+"`n")}}
+    $box.SelectionStart=$box.TextLength; $box.ScrollToCaret()
+}
+function Show-TwRunView {
+    param([string]$Status)
+    $tw=$script:Tw
+    Clear-TwContent; $panel=$tw.Content; $width=$panel.ClientSize.Width-(Get-TwPx 2)
+    $tw.RunStatus=[Windows.Forms.Label]::new(); $tw.RunStatus.UseMnemonic=$false; $tw.RunStatus.Font=Get-TwFont 11 'Regular' 'Segoe UI Semibold'; $tw.RunStatus.ForeColor=Get-TwColor 'Text'; $tw.RunStatus.BackColor=[Drawing.Color]::White
+    $tw.RunStatus.Location=[Drawing.Point]::new(0,0); $tw.RunStatus.Size=[Drawing.Size]::new($width,(Get-TwPx 26)); $tw.RunStatus.Text=$Status; $panel.Controls.Add($tw.RunStatus)
+    $tw.Bar=[Windows.Forms.Label]::new(); $tw.Bar.Text=''; $tw.Bar.BackColor=[Drawing.Color]::White; $tw.Bar.Location=[Drawing.Point]::new(0,(Get-TwPx 30)); $tw.Bar.Size=[Drawing.Size]::new($width,(Get-TwPx 14))
+    Set-ControlDoubleBuffered $tw.Bar; $tw.Bar.Add_Paint({param($sender,$e) Invoke-TwBarPaint -Control $sender -Graphics $e.Graphics}); $panel.Controls.Add($tw.Bar)
+    $tw.Log=[Windows.Forms.RichTextBox]::new(); $tw.Log.ReadOnly=$true; $tw.Log.BorderStyle='None'; $tw.Log.BackColor=Get-TwColor '#F6F9FD'; $tw.Log.ForeColor=Get-TwColor 'Text'
+    $tw.Log.Font=Get-TwFont 9 'Regular' 'Consolas'; $tw.Log.WordWrap=$true; $tw.Log.ScrollBars='Vertical'; $tw.Log.DetectUrls=$false
+    $tw.Log.Location=[Drawing.Point]::new(0,(Get-TwPx 54)); $tw.Log.Size=[Drawing.Size]::new($width,$panel.ClientSize.Height-(Get-TwPx 56)); $panel.Controls.Add($tw.Log)
+}
+function Start-TwRun {
+    $tw=$script:Tw
+    $tw.State='run'; $tw.RunStarted=Get-Date; $tw.RunSub='läuft'; $tw.Failed=$false
+    $tw.TitleLabel.Text=if($tw.Def.Launch){'Wird geöffnet …'}else{'Aufgabe läuft'}; $tw.TitleLabel.ForeColor=Get-TwColor 'Text'; $tw.ErrorLabel.Text=''
+    Set-TwPageText $(if($tw.Def.Launch){''}else{'Das Fenster darf ausgeblendet werden – die Aufgabe läuft weiter. Ein Klick auf die Statuszeile im Hauptfenster holt es zurück.'})
+    Show-TwRunView -Status ('Läuft: {0}' -f $tw.Task.Label)
+    Update-TwNav; Update-TwButtons; $tw.Form.Refresh()
+    if($tw.Def.Launch){
+        try{$message=[string](& $tw.Def.Launch $tw.Ctx | Select-Object -Last 1); Complete-TwLaunch -Text $message -Failed $false}
+        catch{Complete-TwLaunch -Text $_.Exception.Message -Failed $true}
+        return
+    }
+    $run=@{}
+    try{$built=& $tw.Def.Build $tw.Ctx; if($built -is [hashtable]){$run=$built}}catch{Complete-TwLaunch -Text $_.Exception.Message -Failed $true; return}
+    $script:ProgressForm=$tw.Form
+    if($run.Sequence){
+        # Mehrere Aufgaben nacheinander (Routine-Wartung): alle Fragen sind beantwortet, die Schritte laufen ohne Rückfrage.
+        $tw.Sequence=@($run.Sequence); $tw.SeqIndex=0; $tw.SeqResults=New-Object 'System.Collections.Generic.List[object]'
+        if(-not $tw.Sequence.Count){Complete-TwLaunch -Text 'Es wurde keine Aufgabe gewählt.' -Failed $true; return}
+        $tw.TitleLabel.Text='Aufgaben laufen nacheinander'
+        Start-TwSequenceStep; return
+    }
+    $failure=Start-KitTaskWorker -Task $tw.Task -Run $run
+    if($failure){[void](Complete-TaskWindowRun -ExitCode 1 -StatusText 'Start fehlgeschlagen' -Extra $failure)}
+}
+function Complete-TwLaunch {
+    # Ergebnis für Aufgaben, die nur ein Windows-Programm öffnen (bzw. für Fehler vor dem Start).
+    param([string]$Text,[bool]$Failed)
+    $tw=$script:Tw
+    if(-not $tw -or $tw.Form.IsDisposed){return}
+    $tw.State='done'; $tw.Failed=$Failed; $tw.RunSub=if($Failed){'nicht gestartet'}else{'erledigt'}; $tw.DoneSub=if($Failed){'Fehler'}else{'geöffnet'}
+    $tw.TitleLabel.Text=if($Failed){'Nicht gestartet'}else{'Geöffnet'}; $tw.TitleLabel.ForeColor=if($Failed){Get-TwColor 'Red'}else{Get-TwColor 'Green'}
+    Set-TwPageText $Text; Clear-TwContent
+    Update-TwNav; Update-TwButtons
+}
+function Format-TwDuration {
+    param([TimeSpan]$Duration)
+    if($Duration.TotalHours -ge 1){return ('{0} h {1:00} min' -f [int][Math]::Floor($Duration.TotalHours),$Duration.Minutes)}
+    if($Duration.TotalMinutes -ge 1){return ('{0} min {1:00} s' -f [int][Math]::Floor($Duration.TotalMinutes),$Duration.Seconds)}
+    return ('{0} s' -f [int]$Duration.TotalSeconds)
+}
+
+# Kurznamen für die Folge-Knöpfe auf der Ergebnisseite.
+$script:TaskShortLabels=@{
+    system_diagnosis='Systemdiagnose'; startup_analysis='Startanalyse'; driver_check='Treiber prüfen'; performance_summary='Leistungsanalyse'
+    cleanup='Bereinigung'; optimize_volumes='Laufwerke optimieren'; repair_windows='Windows reparieren'; repair_update='Update reparieren'
+    driver_install='Treiber installieren'; remove_update='Update entfernen'; pause_updates='Updates pausieren'; safemode_exit='Abges. Modus beenden'
+    system_protection='Computerschutz'; system_restore_ui='Wiederherstellung'; backup_data='Daten sichern'; restore_data='Daten zurückspielen'; wlan_profiles='WLAN-Profile'
+}
+
+function Get-RecommendationTaskIds {
+    # Ordnet eine Empfehlung (Text der Analysen) den Kit-Aufgaben zu, die sie umsetzen.
+    param([string]$Text)
+    $ids=@()
+    switch -Regex ($Text){
+        'Abgesicherten Modus beenden'{$ids+='safemode_exit'}
+        'Kumulatives Update entfernen'{$ids+='remove_update'}
+        'Windows Update pausieren'{$ids+='pause_updates'}
+        'Windows reparieren|Komponentenspeicher|Integritätsverletzungen'{$ids+='repair_windows'}
+        'Treiber installieren \(Windows Update\)|Treiber-Update\(s\) bei Windows Update'{$ids+='driver_install'}
+        'Temp bereinigen|Bereinigung \(Temp|Speicher freigeben|fast voll|temporäre Dateien'{$ids+='cleanup'}
+        'Computerschutz ist aus'{$ids+='system_protection'}
+        'Systemwiederherstellung \(rstrui'{$ids+='system_restore_ui'}
+        'Daten sichern'{$ids+='backup_data'}
+        'Startprobleme analysieren'{$ids+='startup_analysis'}
+        "'Leistungsanalyse'"{$ids+='performance_summary'}
+        '\(Systemdiagnose\)'{$ids+='system_diagnosis'}
+        'Gerät\(e\) mit Fehler im Geräte-Manager'{$ids+='driver_check'}
+    }
+    return $ids
+}
+
+function Test-TwDriverOffers {
+    # $true, wenn die letzte Treiberprüfung Treiber bei Windows Update gefunden hat.
+    $jsonFile=$script:LastDriverUpdatesFile
+    if(-not $jsonFile -or -not (Test-Path -LiteralPath $jsonFile)){return $false}
+    try{return (@(ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($jsonFile,[Text.Encoding]::UTF8)) | ForEach-Object {$_} | Where-Object {$_.Id}).Count -gt 0)}catch{return $false}
+}
+
+function Get-TaskFollowUps {
+    # Sinnvolle nächste Aufgaben nach einer Aufgabe: feste Paare plus Zuordnung der Empfehlungen (höchstens 3).
+    param([string]$TaskId,[int]$ExitCode,[string[]]$Recommendations,[string[]]$Exclude=@())
+    $ids=New-Object 'System.Collections.Generic.List[string]'
+    if($ExitCode -eq 0 -or $ExitCode -eq 2){
+        switch($TaskId){
+            'driver_check'{if(Test-TwDriverOffers){$ids.Add('driver_install')}}
+            'remove_update'{$ids.Add('pause_updates')}
+            'backup_data'{$ids.Add('wlan_profiles')}
+            'restore_data'{$ids.Add('wlan_profiles')}
+        }
+    }
+    foreach($text in @($Recommendations)){foreach($id in @(Get-RecommendationTaskIds $text)){if(-not $ids.Contains($id)){$ids.Add($id)}}}
+    $result=@($ids | Where-Object {$_ -ne $TaskId -and @($Exclude) -notcontains $_ -and $script:TaskShortLabels.ContainsKey($_)})
+    if($result -contains 'driver_install' -and -not (Test-TwDriverOffers)){$result=@($result | Where-Object {$_ -ne 'driver_install'})}
+    return @($result | Select-Object -First 3)
+}
+
+function Invoke-TwFollowUp {
+    # Folge-Knopf: nächstes Aufgabenfenster an derselben Stelle öffnen (ersetzt das fertige Fenster).
+    param([string]$TaskId)
+    $task=$script:TaskCatalog | Where-Object {$_.Id -eq $TaskId} | Select-Object -First 1
+    if(-not $task){return}
+    if($script:CurrentWorker -and -not $script:CurrentWorker.HasExited){& $script:ShowBusyMessage; return}
+    $location=$null
+    if($script:Tw -and $script:Tw.Form -and -not $script:Tw.Form.IsDisposed){$location=$script:Tw.Form.Location}
+    $script:SourceDrivePath=''; $script:OperationBox.SelectedItem=$task.Label
+    Open-TaskWindow -Task $task -Location $location
+}
+
+function New-TwResultBox {
+    # Ergebnisfläche (RichTextBox) im Inhaltsbereich; mit Folge-Knöpfen bleibt unten eine Leiste frei.
+    param([string[]]$FollowUps)
+    $tw=$script:Tw
+    Clear-TwContent
+    # Ohne AutoScroll: die Knopfleiste sitzt fest am unteren Rand (sonst erscheinen Rollbalken über den Knöpfen).
+    $panel=$tw.Content; $panel.AutoScroll=$false; $panel.AutoScrollPosition=[Drawing.Point]::new(0,0)
+    $width=$panel.ClientSize.Width-(Get-TwPx 2)
+    $reserve=if(@($FollowUps).Count){Get-TwPx 54}else{0}
+    $rowY=[double]($panel.ClientSize.Height/$tw.Scale)-42
+    $box=[Windows.Forms.RichTextBox]::new(); $box.ReadOnly=$true; $box.BorderStyle='None'; $box.BackColor=[Drawing.Color]::White; $box.ForeColor=Get-TwColor 'Text'
+    $box.Font=Get-TwFont 10; $box.ScrollBars='Vertical'; $box.DetectUrls=$false; $box.Location=[Drawing.Point]::new(0,0); $box.Size=[Drawing.Size]::new($width,$panel.ClientSize.Height-(Get-TwPx 2)-$reserve)
+    $panel.Controls.Add($box); $tw.Log=$null
+    if(@($FollowUps).Count){
+        $caption=New-TwLabel -Parent $panel -X 0 -Y $rowY -Width 112 -Height 40 -Size 9.5 -Color 'Muted'
+        $caption.Text='Als Nächstes:'; $caption.TextAlign='MiddleLeft'
+        $x=112
+        for($i=0;$i -lt @($FollowUps).Count;$i++){
+            $id=@($FollowUps)[$i]
+            $button=New-TwButton -Parent $panel -Name ('tw_follow'+$i) -Text ([string]$script:TaskShortLabels[$id]) -Style 'blue' -X $x -Y $rowY -Width 172 -Height 40 -FontSize 9.5
+            $script:TwButtons[$button.Name].TaskId=$id
+            $button.Add_Click({
+                # Erst nach dem Klick-Ereignis wechseln (das Fenster mit diesem Knopf wird dabei geschlossen).
+                $timer=[Windows.Forms.Timer]::new(); $timer.Interval=30; $timer.Tag=[string]$script:TwButtons[$this.Name].TaskId
+                $timer.Add_Tick({$this.Stop(); $id=[string]$this.Tag; $this.Dispose(); Invoke-TwFollowUp -TaskId $id})
+                $timer.Start()
+            })
+            $x+=178
+        }
+    }
+    return $box
+}
+
+function Add-TwResultLine {
+    param([Windows.Forms.RichTextBox]$Box,[string]$Text,[string]$Color='Text',[bool]$Bold=$false)
+    $Box.SelectionStart=$Box.TextLength; $Box.SelectionLength=0; $Box.SelectionColor=Get-TwColor $Color
+    $Box.SelectionFont=if($Bold){Get-TwFont 11 'Regular' 'Segoe UI Semibold'}else{Get-TwFont 10}
+    $Box.AppendText($Text+"`n")
+}
+
+function Get-TwLogResultLines {
+    param([string]$LogPath)
+    if(-not $LogPath -or -not (Test-Path -LiteralPath $LogPath -PathType Leaf)){return @()}
+    try{return @(Get-ReportResultLines -LogText ([IO.File]::ReadAllText($LogPath,[Text.Encoding]::UTF8)))}catch{return @()}
+}
+
+function Show-TwWindowFront {
+    $tw=$script:Tw
+    if(-not $tw.Form.Visible){$tw.Form.Show()}
+    if($tw.Form.WindowState -eq 'Minimized'){$tw.Form.WindowState='Normal'}
+    $tw.Form.Activate()
+}
+
+function Start-TwSequenceStep {
+    # Nächsten Schritt der Routine-Wartung starten (Protokoll läuft im selben Fenster weiter).
+    $tw=$script:Tw
+    $step=$tw.Sequence[$tw.SeqIndex]; $count=$tw.Sequence.Count
+    $tw.StepStarted=Get-Date
+    $tw.RunSub=('{0} von {1}: {2}' -f ($tw.SeqIndex+1),$count,[string]$script:TaskShortLabels[$step.Task.Id])
+    if($tw.RunStatus -and -not $tw.RunStatus.IsDisposed){$tw.RunStatus.Text=('Läuft ({0}/{1}): {2}' -f ($tw.SeqIndex+1),$count,$step.Task.Label)}
+    Add-TwLogText ("{0}===== {1}/{2}: {3} =====" -f $(if($tw.SeqIndex){"`n"}else{''}),($tw.SeqIndex+1),$count,$step.Task.Label)
+    Update-TwNav
+    $run=if($step.Run -is [hashtable]){$step.Run}else{@{}}
+    $failure=Start-KitTaskWorker -Task $step.Task -Run $run
+    if($failure){[void](Complete-TaskWindowRun -ExitCode 1 -StatusText 'Start fehlgeschlagen' -Extra $failure)}
+}
+
+function Complete-TwSequence {
+    # Gemeinsames Ergebnis der Routine-Wartung: Überblick, offene Empfehlungen, Ergebnis je Aufgabe.
+    $tw=$script:Tw
+    $results=$tw.SeqResults.ToArray()
+    $failed=@($results | Where-Object {$_.ExitCode -ne 0 -and $_.ExitCode -ne 2})
+    $warned=@($results | Where-Object {$_.ExitCode -eq 2})
+    $overall=if($failed.Count){1}elseif($warned.Count){2}else{0}
+    $tw.State='done'; $tw.Failed=($overall -eq 1)
+    $logDir=if($script:Visit){$script:Visit.LogDir}elseif(@($results | Where-Object {$_.LogPath}).Count){Split-Path -Parent (@($results | Where-Object {$_.LogPath})[0].LogPath)}else{$null}
+    $tw.LogPath=$logDir
+    $statusText=switch($overall){0{'Routine-Wartung abgeschlossen'}2{'Abgeschlossen mit Hinweisen'}default{'Abgeschlossen – mit Fehlern'}}
+    $tw.RunSub=('{0} Aufgaben erledigt' -f $results.Count); $tw.DoneSub=switch($overall){0{'ohne Befund'}2{'mit Hinweisen'}default{('{0} mit Fehler' -f $failed.Count)}}
+    $tw.TitleLabel.Text=$statusText
+    $tw.TitleLabel.ForeColor=switch($overall){0{Get-TwColor 'Green'}2{Get-TwColor 'Orange'}default{Get-TwColor 'Red'}}
+    Set-TwPageText ('Dauer {0}, {1} Aufgaben{2}.' -f (Format-TwDuration ((Get-Date)-$tw.RunStarted)),$results.Count,$(if($logDir){" – Protokolle: $logDir"}else{''}))
+    # Empfehlungen zusammenführen; was in diesem Durchgang schon erledigt wurde (z. B. Bereinigung), entfällt.
+    $doneIds=@($results | Where-Object {$_.ExitCode -eq 0 -or $_.ExitCode -eq 2} | ForEach-Object {$_.Task.Id})
+    $recs=New-Object 'System.Collections.Generic.List[string]'
+    foreach($result in $results){
+        foreach($text in @($result.Recs)){
+            if(-not $text -or $recs.Contains([string]$text)){continue}
+            $mapped=@(Get-RecommendationTaskIds $text)
+            if($mapped.Count -and -not @($mapped | Where-Object {$doneIds -notcontains $_}).Count){continue}
+            $recs.Add([string]$text)
+        }
+    }
+    $follow=New-Object 'System.Collections.Generic.List[string]'
+    foreach($result in $results){foreach($id in @(Get-TaskFollowUps -TaskId $result.Task.Id -ExitCode $result.ExitCode -Recommendations $recs.ToArray() -Exclude $doneIds)){if(-not $follow.Contains($id)){$follow.Add($id)}}}
+    $box=New-TwResultBox -FollowUps ($follow.ToArray() | Select-Object -First 3)
+    Add-TwResultLine $box 'Überblick' 'Text' $true
+    foreach($result in $results){
+        $mark,$color=switch($result.ExitCode){0{[string][char]0x2713,'Green'}2{'!','Orange'}default{[string][char]0x2717,'Red'}}
+        Add-TwResultLine $box ('{0}  {1} – {2} ({3})' -f $mark,$result.Task.Label,$result.Status,(Format-TwDuration $result.Duration)) $color
+        if($result.Extra){Add-TwResultLine $box ('     '+$result.Extra) 'Red'}
+    }
+    Add-TwResultLine $box ''
+    if($recs.Count){
+        Add-TwResultLine $box 'Empfohlene nächste Schritte' 'Text' $true
+        for($i=0;$i -lt [Math]::Min(8,$recs.Count);$i++){Add-TwResultLine $box ('{0}. {1}' -f ($i+1),$recs[$i]) 'Blue'}
+    } else {Add-TwResultLine $box 'Keine weiteren Schritte nötig.' 'Green'}
+    foreach($result in $results){
+        Add-TwResultLine $box ''
+        Add-TwResultLine $box ('Ergebnis: {0}' -f $result.Task.Label) 'Text' $true
+        $lines=@(Get-TwLogResultLines $result.LogPath)
+        if($lines.Count){foreach($line in ($lines | Select-Object -First 25)){Add-TwResultLine $box ('• '+$line) $(if($line -cmatch '^(FEHLER|Startfehler)'){'Red'}elseif($line -cmatch '^WARNUNG'){'Orange'}else{'Text'})}}
+        else{Add-TwResultLine $box $(if($result.ExitCode -eq 0){'Keine Auffälligkeiten.'}else{'Details im Protokoll.'}) 'Muted'}
+    }
+    $box.SelectionStart=0; $box.ScrollToCaret()
+    $script:StatusLabel.Text=('{0} ({1} Aufgaben)' -f $statusText,$results.Count)
+    Update-TwNav; Update-TwButtons
+    Show-TwWindowFront
+    return $true
+}
+
+function Complete-TaskWindowRun {
+    # Vom Protokoll-Timer aufgerufen, wenn der Worker fertig ist. Rückgabe $true, wenn das Aufgabenfenster das Ergebnis zeigt.
+    param([int]$ExitCode,[string]$StatusText,[string[]]$Recommendations,[string]$NoneText,[string]$Extra)
+    $tw=$script:Tw
+    if(-not $tw -or -not $tw.Form -or $tw.Form.IsDisposed -or $tw.State -ne 'run'){return $false}
+    if($tw.Sequence){
+        $step=$tw.Sequence[$tw.SeqIndex]
+        $tw.SeqResults.Add([pscustomobject]@{Task=$step.Task;ExitCode=$ExitCode;Status=$StatusText;Recs=@($Recommendations);NoneText=$NoneText;Extra=$Extra;LogPath=$script:CurrentLogPath;Duration=((Get-Date)-$tw.StepStarted)})
+        Add-TwLogText ('-> {0}: {1}' -f $step.Task.Label,$StatusText)
+        $tw.SeqIndex++
+        if($tw.SeqIndex -lt $tw.Sequence.Count){Start-TwSequenceStep; return $true}
+        return (Complete-TwSequence)
+    }
+    $tw.State='done'; $tw.Failed=($ExitCode -ne 0 -and $ExitCode -ne 2); $tw.LogPath=$script:CurrentLogPath
+    $tw.RunSub='erledigt'; $tw.DoneSub=$StatusText
+    $tw.TitleLabel.Text=$StatusText
+    $tw.TitleLabel.ForeColor=switch($ExitCode){0{Get-TwColor 'Green'}2{Get-TwColor 'Orange'}default{Get-TwColor 'Red'}}
+    Set-TwPageText ('Dauer {0}{1}.' -f (Format-TwDuration ((Get-Date)-$tw.RunStarted)),$(if($tw.LogPath){" – Protokoll: $($tw.LogPath)"}else{''}))
+    if($tw.RunStatus -and -not $tw.RunStatus.IsDisposed){$tw.RunStatus.Text=$StatusText}
+    $follow=@(Get-TaskFollowUps -TaskId $tw.Task.Id -ExitCode $ExitCode -Recommendations @($Recommendations))
+    $box=New-TwResultBox -FollowUps $follow
+    if($Extra){Add-TwResultLine $box $Extra 'Red'; Add-TwResultLine $box ''}
+    if($Recommendations -and $Recommendations.Count){
+        Add-TwResultLine $box 'Empfohlene nächste Schritte' 'Text' $true
+        for($i=0;$i -lt [Math]::Min(6,$Recommendations.Count);$i++){Add-TwResultLine $box ('{0}. {1}' -f ($i+1),$Recommendations[$i]) 'Blue'}
+        Add-TwResultLine $box ''
+    } elseif($NoneText){Add-TwResultLine $box $NoneText 'Green'; Add-TwResultLine $box ''}
+    $lines=@(Get-TwLogResultLines $tw.LogPath)
+    Add-TwResultLine $box 'Ergebnis laut Protokoll' 'Text' $true
+    if($lines.Count){foreach($line in ($lines | Select-Object -First 80)){Add-TwResultLine $box ('• '+$line) $(if($line -cmatch '^(FEHLER|Startfehler)'){'Red'}elseif($line -cmatch '^WARNUNG'){'Orange'}else{'Text'})}}
+    else{Add-TwResultLine $box $(if($ExitCode -eq 0){'Keine Auffälligkeiten.'}else{'Details im Protokoll (Knopf "Protokoll öffnen").'}) 'Muted'}
+    $box.SelectionStart=0; $box.ScrollToCaret()
+    Update-TwNav; Update-TwButtons
+    Show-TwWindowFront
+    return $true
+}
+
+function Open-TaskWindow {
+    # Öffnet das Aufgabenfenster für eine Kit-Aufgabe (ersetzt ein noch offenes, nicht laufendes).
+    param([Parameter(Mandatory=$true)]$Task,$Location)
+    if($script:Tw -and $script:Tw.Form -and -not $script:Tw.Form.IsDisposed){
+        if($script:Tw.Busy){$script:Tw.Form.Activate(); return}
+        if($script:Tw.State -eq 'run'){[void](Show-RunningTaskWindow); return}
+        $script:Tw.Form.Close()
+    }
+    $script:MainForm.Cursor=[Windows.Forms.Cursors]::WaitCursor
+    try{$definition=Get-TaskWizard -Task $Task}finally{$script:MainForm.Cursor=[Windows.Forms.Cursors]::Default}
+    if(-not $definition){return}
+    $scale=Get-FitScale -DesignWidth 1000 -DesignHeight 680 -MaxScale $script:DialogScale -Fill 0.92
+    $script:Tw=@{Task=$Task;Def=$definition;Ctx=$definition.Ctx;Pages=@($definition.Pages);Cur=-1;State='wizard';Scale=$scale;NavLabels=(New-Object 'System.Collections.Generic.List[object]');Phase=0.0;RunSub='';DoneSub='';Failed=$false;LogPath=$null}
+    if(-not $script:Tw.Ctx){$script:Tw.Ctx=@{}}
+    $tw=$script:Tw
+    if(-not $script:TwMeasure){$script:TwMeasureBitmap=[Drawing.Bitmap]::new(4,4); $script:TwMeasure=[Drawing.Graphics]::FromImage($script:TwMeasureBitmap)}
+    $tw.Measure=$script:TwMeasure
+    $form=[Windows.Forms.Form]::new(); $tw.Form=$form
+    $form.Text=('System-Service-Kit – {0}' -f $Task.Label); $form.FormBorderStyle='FixedSingle'; $form.MaximizeBox=$false; $form.ShowInTaskbar=$false
+    $form.AutoScaleMode=[Windows.Forms.AutoScaleMode]::None; $form.ClientSize=[Drawing.Size]::new((Get-TwPx 1000),(Get-TwPx 680)); $form.BackColor=Get-TwColor '#E6EEF7'
+    if($script:AppIcon){$form.Icon=$script:AppIcon}
+    $tw.Background=New-TwBackground -Width $form.ClientSize.Width -Height $form.ClientSize.Height -Title $Task.Label -Subtitle ([string]$Task.Description)
+    $form.BackgroundImageLayout='None'; $form.BackgroundImage=$tw.Background
+    $tw.NavPanel=[Windows.Forms.Panel]::new(); $tw.NavPanel.BackColor=[Drawing.Color]::White; $tw.NavPanel.Location=[Drawing.Point]::new((Get-TwPx 34),(Get-TwPx 150)); $tw.NavPanel.Size=[Drawing.Size]::new((Get-TwPx 222),(Get-TwPx 500)); $form.Controls.Add($tw.NavPanel)
+    $tw.TitleLabel=New-TwLabel -Parent $form -X 308 -Y 126 -Width 644 -Height 34 -Size 15 -Font 'Segoe UI Semibold'
+    $tw.TextLabel=New-TwLabel -Parent $form -X 308 -Y 164 -Width 644 -Height 40 -Size 10
+    $tw.Content=[Windows.Forms.Panel]::new(); $tw.Content.BackColor=[Drawing.Color]::White; $tw.Content.AutoScroll=$true; $tw.Content.Location=[Drawing.Point]::new((Get-TwPx 308),(Get-TwPx 214)); $tw.Content.Size=[Drawing.Size]::new((Get-TwPx 646),(Get-TwPx 340)); $form.Controls.Add($tw.Content)
+    $tw.ErrorLabel=New-TwLabel -Parent $form -X 308 -Y 558 -Width 644 -Height 40 -Size 9.5 -Color 'Red'
+    $tw.Cancel=New-TwButton -Parent $form -Name 'tw_cancel' -Text 'Abbrechen' -Style 'grey' -X 308 -Y 604 -Width 170
+    $tw.Back=New-TwButton -Parent $form -Name 'tw_back' -Text 'Zurück' -Style 'grey' -X 640 -Y 604 -Width 144
+    $tw.Next=New-TwButton -Parent $form -Name 'tw_next' -Text 'Weiter' -Style 'blue' -X 796 -Y 604 -Width 156
+    $tw.Cancel.Add_Click({
+        $tw=$script:Tw
+        switch($tw.State){
+            'wizard'{$tw.Form.Close()}
+            'run'{$tw.Form.Hide()}
+            'done'{if($tw.LogPath -and (Test-Path -LiteralPath $tw.LogPath)){try{$viewer=if(Test-Path -LiteralPath $tw.LogPath -PathType Container){Join-Path $env:WINDIR 'explorer.exe'}else{Get-WindowsToolPath 'notepad.exe'}; Start-Process -FilePath $viewer -ArgumentList ('"{0}"' -f $tw.LogPath) -ErrorAction Stop | Out-Null}catch{$tw.ErrorLabel.Text=$_.Exception.Message}}}
+        }
+    })
+    $tw.Back.Add_Click({Invoke-TwBack})
+    $tw.Next.Add_Click({Invoke-TwNext})
+    $tw.Timer=[Windows.Forms.Timer]::new(); $tw.Timer.Interval=45
+    $tw.Timer.Add_Tick({$tw=$script:Tw; if($tw -and $tw.State -eq 'run' -and $tw.Bar -and -not $tw.Bar.IsDisposed -and $tw.Form.Visible){$tw.Phase=($tw.Phase+0.012)%1.0; $tw.Bar.Invalidate()}})
+    $form.Add_FormClosing({
+        param($sender,$eventArgs)
+        # Läuft die Aufgabe noch, wird das Fenster nur ausgeblendet.
+        if($script:Tw -and $script:Tw.Form -eq $sender -and $script:Tw.State -eq 'run' -and $script:CurrentWorker -and -not $script:CurrentWorker.HasExited){$eventArgs.Cancel=$true; $sender.Hide()}
+    })
+    $form.Add_FormClosed({
+        param($sender,$eventArgs)
+        $tw=$script:Tw
+        if($tw -and $tw.Form -eq $sender){
+            $tw.Timer.Stop(); $tw.Timer.Dispose()
+            if($tw.Background){$tw.Background.Dispose()}
+            if($script:ProgressForm -eq $sender){$script:ProgressForm=$null}
+            $script:Tw.Log=$null
+        }
+    })
+    $owner=$script:MainForm
+    $form.StartPosition='Manual'
+    $form.Location=[Drawing.Point]::new([int]($owner.Left+[Math]::Max(0,($owner.Width-$form.Width)/2)),[int]($owner.Top+[Math]::Max(0,($owner.Height-$form.Height)/2)))
+    if($Location -is [Drawing.Point]){$form.Location=$Location}
+    $area=[Windows.Forms.Screen]::FromControl($owner).WorkingArea
+    $form.Location=[Drawing.Point]::new([int][Math]::Max($area.Left,[Math]::Min($form.Left,$area.Right-$form.Width)),[int][Math]::Max($area.Top,[Math]::Min($form.Top,$area.Bottom-$form.Height)))
+    $tw.Timer.Start()
+    $form.Show($owner)
+    $first=@(Get-TwVisiblePages)
+    if($first.Count){Show-TwPage -Index $first[0]}else{Start-TwRun}
+}
+
+function Start-KitTaskWorker {
+    # Startet den Worker-Prozess einer Kit-Aufgabe. $Run: Folder, Source, Customer, IncludeProfiles, IncludeOneDrive, Option, EnableProtection.
+    # Rückgabe: Fehlertext oder $null.
+    param([Parameter(Mandatory=$true)]$Task,[hashtable]$Run=@{})
+    $reportDirectory=if($script:Visit){$script:Visit.LogDir}else{Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::MyDocuments)) 'System-Service-Kit\Berichte'}
+    New-Item -ItemType Directory -Path $reportDirectory -Force | Out-Null
+    $script:CurrentLogPath=Join-Path $reportDirectory ('{0}_{1}.log' -f $Task.Id,(Get-Date -Format 'yyyyMMdd_HHmmss'))
+    [IO.File]::WriteAllText($script:CurrentLogPath,'',$script:Utf8NoBom)
+    $script:LogReadOffset=0
+    $script:CurrentSessionTask=Register-SessionTask -Task $Task.Label -Status 'Läuft' -LogPath $script:CurrentLogPath -ExitCode $null; $script:CurrentTaskId=$Task.Id
+    $script:RunButton.Enabled=$false; $script:OperationBox.Enabled=$false; $script:FolderBox.Enabled=$false; $script:BrowseButton.Enabled=$false
+    $psExe=Join-Path $PSHOME 'powershell.exe'
+    $workerArgs=@('-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',$PSCommandPath,'-Worker','-TaskId',$Task.Id,'-LogPath',$script:CurrentLogPath)
+    if($Run.Folder){$workerArgs+=@('-FolderPath',[string]$Run.Folder)}
+    if($Run.Source){$workerArgs+=@('-SourcePath',[string]$Run.Source)}
+    if($Run.Customer){$workerArgs+=@('-CustomerName',[string]$Run.Customer)}
+    if($Task.Id -in @('cleanup_user_temp','cleanup','restore_data') -and $script:InteractiveUser.Sid){$workerArgs+=@('-TargetUserSid',$script:InteractiveUser.Sid)}
+    if($Run.IncludeProfiles){$workerArgs+=@('-IncludeProfiles')}
+    if($Run.IncludeOneDrive){$workerArgs+=@('-IncludeOneDrive')}
+    if($Run.IncludeDrivers){$workerArgs+=@('-IncludeDrivers')}
+    if($Run.Option){$workerArgs+=@('-Option',[string]$Run.Option)}
+    # Termin an jede Aufgabe weitergeben (Sicherungspunkte im Kunden-Termin, Kundenname in info.txt).
+    if($script:Visit){$workerArgs+=@('-VisitDir',$script:Visit.VisitDir); if(-not $Run.Customer){$workerArgs+=@('-CustomerName',$script:Visit.Customer)}}
+    if($Run.EnableProtection){$workerArgs+=@('-EnableSystemProtection')}
+    try{
+        Add-ProgressText ("Protokoll: $script:CurrentLogPath`r`n")
+        $script:CurrentWorker=Start-Process -FilePath $psExe -ArgumentList (Join-ProcessArguments $workerArgs) -WindowStyle Hidden -PassThru -ErrorAction Stop
+        $script:StatusLabel.Text="Läuft: $($Task.Label) – Klick zeigt den Fortschritt"; $script:LogTimer.Start()
+        return $null
+    }catch{
+        $message=$_.Exception.Message
+        if($script:CurrentSessionTask){$script:CurrentSessionTask.Status='Start fehlgeschlagen';$script:CurrentSessionTask.FinishedAt=Get-Date;$script:CurrentSessionTask.ExitCode=1;$script:CurrentSessionTask=$null}
+        $script:StatusLabel.Text='Start fehlgeschlagen'; $script:RunButton.Enabled=$true; $script:OperationBox.Enabled=$true; $script:FolderBox.Enabled=$true; $script:BrowseButton.Enabled=$true
+        foreach($taskLink in $script:TaskLinks.Values){$taskLink.Enabled=$true}
+        [IO.File]::AppendAllText($script:CurrentLogPath,("Startfehler: {0}" -f $message)+[Environment]::NewLine,$script:Utf8NoBom)
+        return ("Startfehler: $message")
+    }
+}
+
+function Format-KitSize {
+    param([int64]$Bytes)
+    if($Bytes -ge 1GB){'{0:N1} GB' -f ($Bytes/1GB)}else{'{0:N0} MB' -f ($Bytes/1MB)}
+}
+
+function Get-TwFolderSize {
+    # Größe für die Anzeige; gesperrte Ordner zählen als 0 statt die Seite abzubrechen.
+    param([string]$Path)
+    try{return [int64](Get-FolderSizeBytes $Path)}catch{return [int64]0}
+}
+
+function New-TwProtectionPage {
+    # Gemeinsame Seite vor Reparaturen: Wiederherstellungspunkt bzw. Registry-Sicherung (abgesicherter Modus).
+    # Erwartet $ctx.SafeMode und $ctx.Protection (Get-SystemProtectionState); Ergebnis $ctx.protect = 'enable' | 'none' | $null (aktiv).
+    return @{Nav='Absicherung';Title='Wiederherstellungspunkt';Kind='choice';Key='protect';Default=0
+        Skip={param($ctx) $ctx.Protection -and $ctx.Protection.Enabled -and -not $ctx.SafeMode}
+        Init={param($ctx,$page)
+            if($ctx.SafeMode){
+                $page.Kind='info'; $page.Items=@(); $ctx.protect='none'
+                $page.Text=("Windows läuft im abgesicherten Modus ({0}). Hier kann Windows keine Wiederherstellungspunkte anlegen.`r`n`r`nStattdessen wird vorher die Registry gesichert (mit dem WinLiveStick über 'Sicherungspunkt zurückspielen' wiederherstellbar)." -f $env:SAFEBOOT_OPTION)
+                return
+            }
+            $state=$ctx.Protection
+            if($state.BlockedByPolicy){
+                $page.Text=("Der Computerschutz für {0} ist per Gruppenrichtlinie gesperrt. Ein Wiederherstellungspunkt kann nicht angelegt werden." -f $state.Drive)
+                $page.Items=@(@{Title='Ohne Wiederherstellungspunkt fortfahren';Sub='Vorher wird die Registry gesichert.';Short='ohne Punkt';Value='none'})
+                return
+            }
+            $page.Text=("Der Computerschutz (Systemwiederherstellung) ist für {0} nicht aktiv. Ohne Wiederherstellungspunkt lassen sich Änderungen nicht rückgängig machen." -f $state.Drive)
+            $page.Items=@(
+                @{Title='Computerschutz aktivieren und Punkt anlegen';Sub='Speicher max. 5 % des Laufwerks; der Punkt wird direkt vor dem Start angelegt.';Short='Punkt wird angelegt';Value='enable';Badge='Empfohlen';BadgeKind='green'},
+                @{Title='Ohne Wiederherstellungspunkt';Sub='Stattdessen wird die Registry gesichert.';Short='ohne Punkt';Value='none'}
+            )
+        }
+    }
+}
+
+function Get-TwProtectionNote {
+    param($ctx)
+    if($ctx.SafeMode){return 'Abgesicherter Modus: Vorher wird die Registry gesichert (Wiederherstellungspunkte sind hier nicht möglich).'}
+    if($ctx.Protection -and $ctx.Protection.Enabled){return 'Computerschutz aktiv – vorher wird ein Wiederherstellungspunkt angelegt.'}
+    return ''
+}
+
+function Get-TaskWizard {
+    # Seiten je Aufgabe für das Aufgabenfenster (Open-TaskWindow). Rückgabe @{Ctx;Pages;Build|Launch}.
+    param([Parameter(Mandatory=$true)]$Task)
+    $ctx=@{TaskId=$Task.Id;Label=$Task.Label}
+    $intro=@{Nav='Überblick';Title=$Task.Label;Kind='info';Text=[string]$Task.Description}
+    switch($Task.Id){
+        {$_ -in @('system_diagnosis','startup_analysis','driver_check','performance_summary')}{
+            $intro.Text=('{0}{1}Das Ergebnis und die empfohlenen nächsten Schritte erscheinen am Ende in diesem Fenster.' -f $Task.Description,"`r`n`r`n")
+            return @{Ctx=$ctx;Pages=@($intro);Build={param($ctx) @{}}}
+        }
+        'routine_maintenance'{
+            $choices=@(
+                @('system_diagnosis',$true,'SMART-Werte, Ereignisprotokolle, Updates, Systemdateien, Computerschutz – nur lesend.'),
+                @('startup_analysis',$false,'Nur bei Startproblemen, Bluescreens oder Neustart-Schleifen nötig – nur lesend.'),
+                @('driver_check',$true,'Fehlende/fehlerhafte Treiber, Bluescreen-Treiber, Treiber bei Windows Update (ca. 30 s) – nur lesend.'),
+                @('performance_summary',$true,'Bremsen: HDD statt SSD, RAM, Autostart, Startdauer, Energieplan, Virenscanner – nur lesend.'),
+                @('cleanup',$true,'Temp-Dateien und Caches – was genau, wird auf der nächsten Seite gewählt.'),
+                @('optimize_volumes',$true,'SSD = TRIM (Sekunden), Festplatte = Defragmentierung (kann lange dauern).')
+            )
+            $items=@(foreach($choice in $choices){
+                $catalogTask=$script:TaskCatalog | Where-Object {$_.Id -eq $choice[0]} | Select-Object -First 1
+                if($catalogTask){@{Title=$catalogTask.Label;Sub=$choice[2];Value=$choice[0];Checked=$choice[1];Badge=$(if($choice[0] -in @('cleanup','optimize_volumes')){'ändert'}else{'prüft'});BadgeKind=$(if($choice[0] -in @('cleanup','optimize_volumes')){'green'}else{'grey'})}}
+            })
+            $pickTasks=@{Nav='Aufgaben';Title='Was soll in diesem Durchgang laufen?';Kind='check';Key='tasks';Items=$items
+                Text='Analysen laufen zuerst. Reparaturen und Update-Entfernung gehören bewusst nicht dazu – das Ergebnis bietet sie bei Bedarf an.'
+            }
+            $cleanTask=$script:TaskCatalog | Where-Object {$_.Id -eq 'cleanup'} | Select-Object -First 1
+            $cleanPick=(Get-TaskWizard -Task $cleanTask).Pages[0]
+            $cleanPick.Nav='Bereinigung'
+            $cleanPick.Skip={param($ctx) @($ctx.tasks) -notcontains 'cleanup'}
+            $summary=@{Nav='Zusammenfassung';Title='Routine-Wartung starten';Kind='info';NextText='Starten'
+                Text={param($ctx)
+                    $order=@('system_diagnosis','startup_analysis','driver_check','performance_summary','cleanup','optimize_volumes')
+                    $lines=@(); $n=0
+                    foreach($id in $order){
+                        if(@($ctx.tasks) -notcontains $id){continue}
+                        $n++; $label=($script:TaskCatalog | Where-Object {$_.Id -eq $id} | Select-Object -First 1).Label
+                        if($id -eq 'cleanup'){
+                            $partPage=$script:Tw.Pages | Where-Object {$_.Key -eq 'parts'} | Select-Object -First 1
+                            $parts=@($partPage.Items | Where-Object {$_.Checked} | ForEach-Object {$_.Title})
+                            $label+=(': '+($parts -join ', '))
+                        }
+                        $lines+=('{0}.  {1}' -f $n,$label)
+                    }
+                    ("Diese Aufgaben laufen jetzt nacheinander ohne weitere Rückfrage:`r`n`r`n{0}`r`n`r`nDas Fenster darf währenddessen ausgeblendet werden. Am Ende erscheint ein gemeinsames Ergebnis mit den empfohlenen nächsten Schritten." -f ($lines -join "`r`n"))
+                }
+            }
+            return @{Ctx=$ctx;Pages=@($pickTasks,$cleanPick,$summary);Build={param($ctx)
+                $order=@('system_diagnosis','startup_analysis','driver_check','performance_summary','cleanup','optimize_volumes')
+                $sequence=@(foreach($id in $order){
+                    if(@($ctx.tasks) -notcontains $id){continue}
+                    $stepTask=$script:TaskCatalog | Where-Object {$_.Id -eq $id} | Select-Object -First 1
+                    if(-not $stepTask){continue}
+                    $stepRun=if($id -eq 'cleanup'){@{Option=(@($ctx.parts) -join ',')}}else{@{}}
+                    @{Task=$stepTask;Run=$stepRun}
+                })
+                @{Sequence=$sequence}
+            }}
+        }
+        'optimize_volumes'{
+            $intro.Text="Interne Laufwerke werden passend zum Typ optimiert:`r`n`r`n•  SSD = TRIM (Sekunden)`r`n•  Festplatte (HDD) = Defragmentierung (kann je nach Füllstand eine Stunde und länger dauern; der PC bleibt benutzbar, ist aber langsamer)`r`n`r`nExterne Laufwerke werden nicht angefasst. Außerdem wird geprüft, ob die automatische Optimierung von Windows aktiv ist."
+            return @{Ctx=$ctx;Pages=@($intro);Build={param($ctx) @{}}}
+        }
+        {$_ -in @('repair_windows','repair_update')}{
+            $ctx.SafeMode=Test-SafeMode; $ctx.Protection=if($ctx.SafeMode){$null}else{Get-SystemProtectionState}
+            $intro.Text={param($ctx) $note=Get-TwProtectionNote $ctx; ('{0}{1}Die Reparatur kann längere Zeit dauern. Offene Arbeiten vorher speichern.{2}' -f $ctx.Description,"`r`n`r`n",$(if($note){"`r`n`r`n$note"}else{''}))}
+            $ctx.Description=$Task.Description
+            return @{Ctx=$ctx;Pages=@($intro,(New-TwProtectionPage));Build={param($ctx) @{EnableProtection=($ctx.protect -eq 'enable')}}}
+        }
+        'driver_install'{
+            $ctx.SafeMode=Test-SafeMode; $ctx.Protection=if($ctx.SafeMode){$null}else{Get-SystemProtectionState}
+            $pick=@{Nav='Treiber wählen';Title='Welche Treiber sollen installiert werden?';Kind='check';Key='drivers'
+                Text='Angeboten werden die Treiber, die Windows Update bei "Treiber prüfen" gefunden hat. Grafiktreiber sind beim Hersteller (NVIDIA/AMD/Intel bzw. Gerätehersteller) meist aktueller – dann hier abwählen.'
+                Init={param($ctx,$page)
+                    if($ctx.SafeMode){$page.Error='Im abgesicherten Modus kann Windows Update keine Treiber installieren. Bitte Windows normal starten.'; return}
+                    $jsonFile=$script:LastDriverUpdatesFile
+                    if(-not $jsonFile -or -not (Test-Path -LiteralPath $jsonFile)){$page.Error="Bitte zuerst 'Treiber prüfen' ausführen – dabei wird Windows Update nach Treibern durchsucht."; return}
+                    $list=@(); try{$parsed=ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($jsonFile,[Text.Encoding]::UTF8)); $list=@($parsed | ForEach-Object {$_} | Where-Object {$_.Id})}catch{}
+                    if(-not $list.Count){$page.Error='Windows Update bietet für diesen PC laut der letzten Prüfung keine Treiber an.'; return}
+                    $page.Items=@($list | ForEach-Object {@{Title=[string]$_.Title;Sub=('{0}{1}' -f $_.Class,$(if($_.Date){", Version vom $($_.Date)"}else{''}));Badge=('{0} MB' -f $_.SizeMB);Value=[string]$_.Id;Checked=$true}})
+                }
+            }
+            return @{Ctx=$ctx;Pages=@($pick,(New-TwProtectionPage));Build={param($ctx) @{Option=(@($ctx.drivers) -join ',');EnableProtection=($ctx.protect -eq 'enable')}}}
+        }
+        'remove_update'{
+            $ctx.SafeMode=Test-SafeMode; $ctx.Protection=if($ctx.SafeMode){$null}else{Get-SystemProtectionState}
+            $pick=@{Nav='Update wählen';Title='Welches kumulative Update soll entfernt werden?';Kind='choice';Key='package';Default=0
+                Text='Vorausgewählt ist das zuletzt installierte. Das Installationsdatum mit dem Beginn des Problems vergleichen. (Das Auslesen kann bis zu einer Minute dauern.)'
+                Init={param($ctx,$page)
+                    $packages=@(Get-RollupPackages)
+                    if(-not $packages.Count){$page.Error='Es wurden keine installierten kumulativen Updates gefunden.'; return}
+                    $page.Items=@($packages | ForEach-Object {@{Title=('Build {0}' -f $_.Version);Sub=('installiert {0:dd.MM.yyyy HH:mm}  ·  {1}' -f $_.InstallTime,$_.PackageName);Short=('Build {0}' -f $_.Version);Value=$_}})
+                }
+            }
+            $confirm=@{Nav='Bestätigen';Title='Entfernen bestätigen';Kind='text';Key='confirm';MustEqual='ENTFERNEN';Value='';NextText='Entfernen'
+                Text={param($ctx) $p=$ctx.package; ("Build {0} (installiert {1:dd.MM.yyyy}) wird entfernt; danach ist ein Neustart nötig.`r`n`r`nZur Bestätigung exakt ENTFERNEN eingeben:" -f $p.Version,$p.InstallTime)}
+            }
+            return @{Ctx=$ctx;Pages=@($pick,(New-TwProtectionPage),$confirm);Build={param($ctx) @{Option=[string]$ctx.package.PackageName;EnableProtection=($ctx.protect -eq 'enable')}}}
+        }
+        'pause_updates'{
+            $page=@{Nav='Dauer';Title='Wie lange soll Windows Update pausieren?';Kind='choice';Key='days';Default=1
+                Text='Z. B. nach dem Entfernen eines fehlerhaften Updates, bis Microsoft eine korrigierte Fassung liefert. Höchstens 35 Tage.'
+                Items=@(
+                    @{Title='7 Tage';Sub=('bis {0:dd.MM.yyyy}' -f (Get-Date).AddDays(7));Value='7'},
+                    @{Title='14 Tage';Sub=('bis {0:dd.MM.yyyy}' -f (Get-Date).AddDays(14));Value='14';Badge='Üblich';BadgeKind='green'},
+                    @{Title='21 Tage';Sub=('bis {0:dd.MM.yyyy}' -f (Get-Date).AddDays(21));Value='21'},
+                    @{Title='35 Tage (Maximum)';Sub=('bis {0:dd.MM.yyyy}' -f (Get-Date).AddDays(35));Value='35'},
+                    @{Title='Pause aufheben';Sub='Eine bestehende Pause beenden – Windows Update sucht wieder normal.';Value='0'}
+                )
+            }
+            return @{Ctx=$ctx;Pages=@($page);Build={param($ctx) @{Option=[string]$ctx.days}}}
+        }
+        'safemode_exit'{
+            $page=@{Nav='Startprotokoll';Title='Abgesicherten Modus beenden';Kind='choice';Key='bootlog';Default=0
+                Text="Ein dauerhaft eingestellter abgesicherter Modus wird aus der Startkonfiguration entfernt; beim nächsten Neustart startet Windows normal.`r`n`r`nStartprotokollierung (ntbtlog.txt) für die Fehlersuche:"
+                Items=@(
+                    @{Title='Startprotokollierung einschalten';Sub='Windows schreibt beim nächsten Start die geladenen Treiber nach C:\Windows\ntbtlog.txt.';Short='einschalten';Value='on'},
+                    @{Title='Startprotokollierung ausschalten';Sub='Keine Startprotokollierung.';Short='ausschalten';Value='off'}
+                )
+            }
+            return @{Ctx=$ctx;Pages=@($page);Build={param($ctx) @{Option=[string]$ctx.bootlog}}}
+        }
+        'cleanup'{
+            $pick=@{Nav='Auswahl';Title='Was soll bereinigt werden?';Kind='check';Key='parts'
+                Text='Per Klick an- bzw. abwählen. Die unteren, orange markierten Teile sind standardmäßig aus – nur bewusst wählen.'
+                Init={param($ctx,$page)
+                    $local=Join-Path $script:InteractiveUser.ProfilePath 'AppData\Local'
+                    $userBytes=Get-TwFolderSize (Join-Path $local 'Temp'); foreach($cache in 'Microsoft\Windows\INetCache','D3DSCache','NVIDIA\DXCache','NVIDIA\GLCache','AMD\DxCache','AMD\DxcCache','AMD\GLCache','AMD\VkCache'){$userBytes+=Get-TwFolderSize (Join-Path $local $cache)}
+                    $winBytes=Get-TwFolderSize (Join-Path $env:WINDIR 'Temp'); $werLimit=(Get-Date).AddDays(-30); $werBytes=[int64](@(Get-ChildItem -LiteralPath (Join-Path $env:ProgramData 'Microsoft\Windows\WER') -Recurse -File -Force -ErrorAction SilentlyContinue | Where-Object {$_.LastWriteTime -lt $werLimit}) | Measure-Object Length -Sum).Sum
+                    $updBytes=(Get-TwFolderSize (Join-Path $env:WINDIR 'SoftwareDistribution\Download'))+(Get-TwFolderSize (Join-Path $env:WINDIR 'ServiceProfiles\NetworkService\AppData\Local\Microsoft\Windows\DeliveryOptimization\Cache'))
+                    $windowsOld=Join-Path $env:SystemDrive 'Windows.old'; $oldBytes=if(Test-Path -LiteralPath $windowsOld){Get-TwFolderSize $windowsOld}else{0}
+                    $dumpBytes=0; $fullDump=Join-Path $env:WINDIR 'MEMORY.DMP'; try{if(Test-Path -LiteralPath $fullDump){$dumpBytes+=(Get-Item -LiteralPath $fullDump -Force -ErrorAction Stop).Length}}catch{}; $dumpBytes+=Get-TwFolderSize (Join-Path $env:WINDIR 'Minidump'); $dumpBytes+=Get-TwFolderSize (Join-Path $env:WINDIR 'LiveKernelReports'); try{$dumpBytes+=Get-TwFolderSize (Join-Path $local 'CrashDumps')}catch{}
+                    $hiberBytes=0; try{$hiberBytes=(Get-Item -LiteralPath (Join-Path $env:SystemDrive 'hiberfil.sys') -Force -ErrorAction Stop).Length}catch{}
+                    $browserNames=@{chrome='Chrome';msedge='Edge';firefox='Firefox';brave='Brave';vivaldi='Vivaldi';opera='Opera'}; $openBrowsers=@(Get-Process -Name chrome,msedge,firefox,brave,vivaldi,opera -ErrorAction SilentlyContinue | Select-Object -ExpandProperty ProcessName -Unique | ForEach-Object {$browserNames[$_.ToLowerInvariant()]})
+                    $items=@(
+                        @{Title='Benutzer-Temp und Programm-Caches';Value='user';Checked=$true;Badge=(Format-KitSize $userBytes);Sub=('Konto {0}: Temp-Dateien älter als sieben Tage, Internet-Cache, Grafik-Shader-Caches und Miniaturansichten – Windows bzw. die Programme bauen sie bei Bedarf neu auf.' -f $script:InteractiveUser.Name)},
+                        @{Title='Browser-Caches';Value='browser';Checked=$true;Sub=('Cache-Ordner von Chrome, Edge, Firefox, Brave, Vivaldi und Opera. Anmeldungen, Cookies, Passwörter und Lesezeichen bleiben erhalten.{0}' -f $(if($openBrowsers.Count){" Geöffnet: $($openBrowsers -join ', ') – bitte vorher schließen, sonst wird dieser Browser übersprungen."}else{''}));Badge=$(if($openBrowsers.Count){'Browser offen'}else{$null});BadgeKind='orange'},
+                        @{Title='Windows-Temp und alte Fehlerberichte';Value='wintemp';Checked=$true;Badge=(Format-KitSize ($winBytes+$werBytes));Sub=('Windows-Temp älter als sieben Tage ({0}), Windows-Fehlerberichte älter als 30 Tage ({1}) sowie Reste abgebrochener Windows-Upgrades, sofern keine Rückkehr zur alten Version möglich ist. Jüngere Fehlerberichte bleiben für die Fehlersuche erhalten.' -f (Format-KitSize $winBytes),(Format-KitSize $werBytes))},
+                        @{Title='Update-Caches';Value='updatecache';Checked=$true;Badge=(Format-KitSize $updBytes);Sub='Update-Download-Cache und Cache der Übermittlungsoptimierung. Windows Update wird dafür kurz angehalten; benötigte Updates lädt Windows bei Bedarf neu.'},
+                        @{Title='Komponentenspeicher';Value='components';Checked=$true;Sub='Ersetzte Update-Altstände entfernen (DISM StartComponentCleanup, kann einige Minuten dauern). Das zuletzt installierte Update bleibt deinstallierbar.'}
+                    )
+                    if($oldBytes -gt 0){$items+=@{Title='Windows.old';Value='windowsold';Checked=$false;Tone='warn';Badge=(Format-KitSize $oldBytes);BadgeKind='orange';Sub='Danach ist KEINE Rückkehr zur vorherigen Windows-Version mehr möglich. (Windows löscht den Ordner sonst nach etwa 10 Tagen selbst.)'}}
+                    if($dumpBytes -gt 0){$items+=@{Title='Speicherabbilder (Diagnosedaten)';Value='dumps';Checked=$false;Tone='warn';Badge=(Format-KitSize $dumpBytes);BadgeKind='orange';Sub="Bluescreen-Speicherabbilder, Kernel-Berichte (z. B. Grafiktreiber-Hänger) und Programm-Absturzabbilder. Werden für die Fehlersuche gebraucht – bei einem aktuellen Problem NICHT löschen; vorher 'Startprobleme analysieren' bzw. 'Treiber prüfen' ausführen."}}
+                    if($hiberBytes -gt 0){$items+=@{Title='Ruhezustand ausschalten (hiberfil.sys)';Value='hiberfil';Checked=$false;Tone='warn';Badge=(Format-KitSize $hiberBytes);BadgeKind='orange';Sub='Ruhezustand und Schnellstart fallen weg (Windows startet etwas langsamer, dafür immer frisch). Bei Notebooks, die oft zugeklappt werden, meist NICHT empfehlenswert.'}}
+                    $page.Items=$items
+                }
+            }
+            $summary=@{Nav='Zusammenfassung';Title='Bereinigung starten';Kind='info'
+                Text={param($ctx) $titles=@($script:Tw.Pages[0].Items | Where-Object {$_.Checked} | ForEach-Object {'•  '+$_.Title}); ("Folgendes wird jetzt bereinigt:`r`n`r`n{0}`r`n`r`nAm Ende zeigt das Ergebnis, wie viel Speicher frei geworden ist." -f ($titles -join "`r`n"))}
+            }
+            return @{Ctx=$ctx;Pages=@($pick,$summary);Build={param($ctx) @{Option=(@($ctx.parts) -join ',')}}}
+        }
+        'backup_data'{
+            $source=@{Nav='Kundenlaufwerk';Title='Von welchem Laufwerk sichern?';Kind='choice';Key='source';Default=0
+                Text='Das Windows-Laufwerk des Kunden – auch eine Kundenplatte per USB-Adapter ist möglich. Gesichert werden die persönlichen (auch verschobenen) Ordner aller Benutzerprofile, im selben Format wie WinLiveStick.'
+                Init={param($ctx,$page)
+                    $volumes=@(Get-CimInstance Win32_LogicalDisk -ErrorAction Stop | Where-Object {$_.DriveType -in 2,3} | Sort-Object DeviceID)
+                    if(-not $volumes.Count){$page.Error='Es wurden keine lokalen oder USB-Laufwerke gefunden.'; return}
+                    $page.Items=@($volumes | ForEach-Object {
+                        $root=[string]$_.DeviceID+'\'; $isSystem=([string]$_.DeviceID -ieq $env:SystemDrive)
+                        $hasUsers=Test-Path -LiteralPath (Join-Path $root 'Users') -PathType Container
+                        @{Title=$(if($_.VolumeName){'{0}  {1}' -f $root,$_.VolumeName}else{$root});Sub=('{0} gesamt, {1} frei{2}' -f (Format-KitSize ([int64]$_.Size)),(Format-KitSize ([int64]$_.FreeSpace)),$(if($hasUsers){'  ·  enthält Benutzerprofile (Users)'}else{''}));Short=$root;Value=$root
+                          Badge=$(if($isSystem){'laufendes Windows'}elseif($hasUsers){'Windows'}else{$null});BadgeKind=$(if($isSystem){'grey'}else{'green'})}
+                    })
+                    $withUsers=@(for($i=0;$i -lt $page.Items.Count;$i++){if($page.Items[$i].Badge -eq 'Windows'){$i}})
+                    if($withUsers.Count){$page.Default=$withUsers[0]}
+                }
+            }
+            $target=@{Nav='Sicherungsziel';Title='Wohin soll gesichert werden?';Kind='choice';Key='target';Default=0
+                Text='Ein anderes Laufwerk als das Kundenlaufwerk, z. B. der Stick oder eine externe Platte. Der Ordner wird bei Bedarf angelegt; darin entsteht <Name>_<Datum>.'
+                Init={param($ctx,$page)
+                    $sourceRoot=[IO.Path]::GetPathRoot([string]$ctx.source)
+                    $items=@(); $stick=(Get-RegistryBackupRoot).TrimEnd('\')
+                    foreach($drive in [IO.DriveInfo]::GetDrives()){
+                        try{
+                            if(-not $drive.IsReady -or $drive.DriveType -notin @([IO.DriveType]::Fixed,[IO.DriveType]::Removable)){continue}
+                            $root=$drive.RootDirectory.FullName; if($root.TrimEnd('\') -ieq $sourceRoot.TrimEnd('\')){continue}
+                            $label=if($drive.VolumeLabel){'  '+$drive.VolumeLabel}else{''}
+                            $items+=@{Title=(Join-Path $root 'Datensicherung');Sub=('Laufwerk {0}{1}  ·  {2} frei' -f $root,$label,(Format-KitSize $drive.AvailableFreeSpace));Value=(Join-Path $root 'Datensicherung');Badge=$(if($root.TrimEnd('\') -ieq $stick -and $stick -ine $env:SystemDrive){'Stick'}else{$null});BadgeKind='green';Free=$drive.AvailableFreeSpace}
+                        }catch{}
+                    }
+                    $items=@($items | Sort-Object @{Expression={if($_.Badge){0}else{1}}},@{Expression={$_.Free};Descending=$true})
+                    $items+=@{Title='Anderen Ordner wählen …';Sub='Ordner im Explorer-Dialog auswählen';Short='anderer Ordner';Value=$script:FolderBox.Text;Browse='Zielordner für die Sicherung auswählen (anderes Laufwerk als die Kundenplatte)'}
+                    $page.Items=$items
+                }
+                Validate={param($ctx)
+                    $folder=[string]$ctx.target
+                    if(-not $folder){return 'Bitte ein Ziel wählen.'}
+                    if([IO.Path]::GetPathRoot([IO.Path]::GetFullPath($folder)).TrimEnd('\') -ieq [IO.Path]::GetPathRoot([string]$ctx.source).TrimEnd('\')){return 'Kundenlaufwerk und Sicherungsziel müssen unterschiedliche Laufwerke sein.'}
+                    try{New-Item -ItemType Directory -Path $folder -Force -ErrorAction Stop | Out-Null}catch{return ('Der Ordner kann nicht angelegt werden: {0}' -f $_.Exception.Message)}
+                    return $null
+                }
+            }
+            $name=@{Nav='Name';Title='Sicherung benennen';Kind='text';Key='name';Value=$(if($script:Visit){ConvertTo-KitFolderName $script:Visit.Customer}else{''})
+                Text='Kundenname oder Auftragsnummer für den Sicherungsordner:'
+                Hint='Erlaubt sind Buchstaben, Zahlen, Punkte, Leerzeichen, Bindestriche und Unterstriche. Datum und Uhrzeit werden automatisch angehängt.'
+                Validate={param($ctx) $value=([string]$ctx.name).Trim(); if($value -notmatch '^[\p{L}\p{N}._ -]+$' -or $value -match '^\.\.?$'){return 'Erlaubt sind Buchstaben, Zahlen, Punkte, Leerzeichen, Bindestriche und Unterstriche.'}; $ctx.name=$value; return $null}
+            }
+            $profiles=@{Nav='Browser & Mail';Title='Browser- und Mailprofile mitsichern?';Kind='choice';Key='profiles';Default=0
+                Text='Lesezeichen, Verlauf, Erweiterungen, Thunderbird- und Outlook-Daten der Kundenprofile.'
+                Items=@(@{Title='Ja, mitsichern';Sub='Empfohlen bei Neuinstallation oder neuem PC.';Short='ja';Value=$true},@{Title='Nein, nur persönliche Ordner';Sub='Desktop, Dokumente, Bilder, Musik, Videos, Downloads und eigene Ordner.';Short='nein';Value=$false})
+            }
+            $drivers=@{Nav='Treiber';Title='Treiber mitsichern?';Kind='choice';Key='drivers';Default=0
+                Text='Treiber von Drittherstellern (Grafik, Chipsatz, WLAN, Drucker …) in den Unterordner _Treiber der Sicherung – hilfreich bei einer Neuinstallation auf DEMSELBEN Gerät, besonders wenn der Hersteller ältere Treiber nicht mehr anbietet.'
+                Items=@(@{Title='Ja, Treiber mitsichern';Sub='Meist 0,5–3 GB, dauert 1–3 Minuten.';Short='ja';Value=$true},@{Title='Nein';Sub='Bei Umzug auf einen neuen PC nicht nötig.';Short='nein';Value=$false})
+            }
+            $summary=@{Nav='Zusammenfassung';Title='Sicherung starten';Kind='info'
+                Text={param($ctx)
+                    $running=if([IO.Path]::GetPathRoot([string]$ctx.source).TrimEnd('\') -ieq $env:SystemDrive){"`r`n`r`nDas ist das laufende Windows: Browser, Outlook, Thunderbird und andere Programme vorher schließen, sonst werden geöffnete Dateien übersprungen."}else{''}
+                    ("Kundenlaufwerk:`t{0}`r`nSicherungsziel:`t{1}\{2}_<Datum>`r`nBrowser/Mail:`t{3}`r`nTreiber:`t{5}`r`n`r`nEs werden die persönlichen Ordner aller gefundenen Windows-Benutzerprofile getrennt gesichert.{4}" -f $ctx.source,([string]$ctx.target).TrimEnd('\'),$ctx.name,$(if($ctx.profiles){'ja'}else{'nein'}),$running,$(if($ctx.drivers){'ja'}else{'nein'}))
+                }
+            }
+            return @{Ctx=$ctx;Pages=@($source,$target,$name,$profiles,$drivers,$summary);Build={param($ctx)
+                $script:FolderBox.Text=[string]$ctx.target
+                if(-not $script:Visit){$script:ReportCustomer=[string]$ctx.name}
+                @{Folder=[string]$ctx.target;Source=[string]$ctx.source;Customer=[string]$ctx.name;IncludeProfiles=[bool]$ctx.profiles;IncludeDrivers=[bool]$ctx.drivers}
+            }}
+        }
+        'restore_data'{
+            $backup=@{Nav='Sicherung';Title='Welche Sicherung soll zurückgespielt werden?';Kind='choice';Key='backup';Default=0
+                Text='Gefunden in <Laufwerk>\Datensicherung (neueste zuerst). Sicherungen von System-Service-Kit und WinLiveStick werden erkannt.'
+                Init={param($ctx,$page)
+                    $found=@()
+                    foreach($drive in [IO.DriveInfo]::GetDrives()){
+                        try{
+                            if(-not $drive.IsReady -or $drive.DriveType -notin @([IO.DriveType]::Fixed,[IO.DriveType]::Removable)){continue}
+                            $base=Join-Path $drive.RootDirectory.FullName 'Datensicherung'
+                            if(-not (Test-Path -LiteralPath $base -PathType Container)){continue}
+                            foreach($dir in @(Get-ChildItem -LiteralPath $base -Directory -Force -ErrorAction SilentlyContinue)){
+                                if($dir.Name -eq 'WLAN-Profile'){continue}
+                                $profileCount=@(Get-BackupProfileFolders -BackupRoot $dir.FullName).Count
+                                if($profileCount){$found+=[pscustomobject]@{Dir=$dir;Profiles=$profileCount}}
+                            }
+                        }catch{}
+                    }
+                    $items=@($found | Sort-Object {$_.Dir.LastWriteTime} -Descending | Select-Object -First 30 | ForEach-Object {@{Title=$_.Dir.Name;Sub=('{0}  ·  {1:dd.MM.yyyy HH:mm}  ·  {2} Profilordner' -f $_.Dir.FullName,$_.Dir.LastWriteTime,$_.Profiles);Short=$_.Dir.Name;Value=$_.Dir.FullName}})
+                    $items+=@{Title='Anderen Ordner wählen …';Sub='Ordner Datensicherung\<Kunde>_<Datum> oder einen Profilordner darin';Short='anderer Ordner';Value=$script:FolderBox.Text;Browse='Sicherungsordner auswählen'}
+                    $page.Items=$items
+                    if($items.Count -eq 1){$page.Default=-1}
+                }
+                Validate={param($ctx) if(-not @(Get-BackupProfileFolders -BackupRoot ([string]$ctx.backup)).Count){return ("Im gewählten Ordner wurde keine Benutzerdatensicherung gefunden: {0}. Bitte den Ordner Datensicherung\<Kunde>_<Datum> oder einen Profilordner darin wählen." -f $ctx.backup)}; return $null}
+            }
+            $profile=@{Nav='Profil';Title='Welches Kundenprofil soll zurückgespielt werden?';Kind='choice';Key='profile';Default=0
+                Text={param($ctx) ('Ziel ist das angemeldete Konto {0} ({1}). Vorgeschlagen ist das größte Profil.' -f $script:InteractiveUser.Name,$script:InteractiveUser.ProfilePath)}
+                Init={param($ctx,$page)
+                    $root=[string]$ctx.backup; $profiles=@(Get-BackupProfileFolders -BackupRoot $root); $rootFull=(Get-Item -LiteralPath $root -Force).FullName.TrimEnd('\')
+                    $rows=@()
+                    foreach($folder in $profiles){
+                        $bytes=[long]0; $count=0
+                        $sub=@(Get-ChildItem -LiteralPath $folder.FullName -Directory -Force -ErrorAction SilentlyContinue)
+                        if($folder.FullName.TrimEnd('\') -ieq $rootFull){$sub=@($sub | Where-Object {-not (Test-IsProfileBackupFolder $_.FullName) -and $_.Name -ne 'Benutzer'})}
+                        foreach($dir in $sub){try{foreach($file in [IO.Directory]::EnumerateFiles($dir.FullName,'*',[IO.SearchOption]::AllDirectories)){$count++;try{$bytes+=([IO.FileInfo]::new($file)).Length}catch{}}}catch{}}
+                        $isRoot=($folder.FullName.TrimEnd('\') -ieq $rootFull)
+                        $rows+=@{Title=$(if($isRoot){'(lose Ordner im Hauptordner der Sicherung)'}else{$folder.Name});Sub=('{0:N0} Dateien  ·  {1}' -f $count,$folder.FullName);Badge=(Format-KitSize $bytes);Short=$(if($isRoot){'Hauptordner'}else{$folder.Name});Value=$folder.FullName;Bytes=$bytes}
+                    }
+                    $page.Items=@($rows | Sort-Object @{Expression={$_.Bytes};Descending=$true})
+                }
+            }
+            $profiles=@{Nav='Browser & Mail';Title='Browser- und Mailprofile zurückspielen?';Kind='choice';Key='profiles';Default=0
+                Text='Lesezeichen, Verlauf und Erweiterungen werden übernommen. In Chrome, Edge, Brave, Vivaldi und Opera gespeicherte Passwörter sind an das alte Windows gebunden und nach einer Neuinstallation meist nicht lesbar – vorher per Browser-Sync oder Export sichern.'
+                Items=@(@{Title='Ja, zurückspielen';Sub='Browser und Mailprogramme vorher schließen.';Short='ja';Value=$true},@{Title='Nein';Sub='Nur persönliche Ordner zurückspielen.';Short='nein';Value=$false})
+            }
+            $cloud=@{Nav='Cloud-Daten';Title='Cloud-Daten zurückspielen?';Kind='choice';Key='cloud';Default=1
+                Text='Lokal gesicherte Dateien aus OneDrive, Dropbox u. a. Nur sinnvoll, wenn der Cloud-Dienst auf diesem PC schon angemeldet ist – die Dateien werden dann hochgeladen; neuere Dateien in der Cloud werden nicht überschrieben.'
+                Items=@(@{Title='Ja, in den vorhandenen Cloud-Ordner';Sub='Nur wenn der Dienst hier schon angemeldet ist.';Short='ja';Value=$true},@{Title='Nein';Sub='Der Kunde meldet sich beim Dienst an; die Dateien kommen dann aus der Cloud.';Short='nein';Value=$false})
+            }
+            $summary=@{Nav='Zusammenfassung';Title='Wiederherstellung starten';Kind='info'
+                Text={param($ctx) ("Sicherung:`t{0}`r`nZielkonto:`t{1} ({2})`r`nBrowser/Mail:`t{3}`r`nCloud-Daten:`t{4}`r`n`r`nGleichnamige Dateien können überschrieben werden. Zusätzliche Dateien im Ziel werden nicht gelöscht. Browser und Mailprogramme schließen." -f $ctx.profile,$script:InteractiveUser.Name,$script:InteractiveUser.ProfilePath,$(if($ctx.profiles){'ja'}else{'nein'}),$(if($ctx.cloud){'ja'}else{'nein'}))}
+            }
+            return @{Ctx=$ctx;Pages=@($backup,$profile,$profiles,$cloud,$summary);Build={param($ctx)
+                $script:FolderBox.Text=[string]$ctx.profile
+                @{Folder=[string]$ctx.profile;IncludeProfiles=[bool]$ctx.profiles;IncludeOneDrive=[bool]$ctx.cloud}
+            }}
+        }
+        'wlan_profiles'{
+            $ctx.Base=Get-WlanBackupBase
+            $mode=@{Nav='Aktion';Title='WLAN-Profile sichern oder zurückspielen?';Kind='choice';Key='mode';Default=0
+                Text={param($ctx) if($script:Visit){("Sicherungen liegen im Kundenordner ({0}):`r`n{1}" -f $script:Visit.Customer,$ctx.Base)}else{("Kein Kunde festgelegt – Ablage: {0}" -f $ctx.Base)}}
+                Items=@(
+                    @{Title='Sichern';Sub='Alle gespeicherten WLAN-Netze dieses PCs (mit Kennwort) in einen neuen Ordner <Computername>_<Datum>.';Short='sichern';Value='backup'},
+                    @{Title='Zurückspielen';Sub='Eine Sicherung für alle Benutzer importieren (vorher den WLAN-Treiber installieren).';Short='zurückspielen';Value='restore'}
+                )
+            }
+            $backupInfo=@{Nav='Sichern';Title='WLAN-Profile sichern';Kind='info';NextText='Sichern'
+                Skip={param($ctx) $ctx.mode -ne 'backup'}
+                Text={param($ctx) ("Alle WLAN-Profile dieses PCs werden gesichert nach:`r`n{0}\{1}_<Datum>`r`n`r`nDie Dateien enthalten die WLAN-Kennwörter im Klartext. Nach dem Zurückspielen beim Kunden bitte löschen (das Zurückspielen bietet es an)." -f $ctx.Base,$env:COMPUTERNAME)}
+                Validate={param($ctx) try{New-Item -ItemType Directory -Path $ctx.Base -Force -ErrorAction Stop | Out-Null; return $null}catch{return ('Der Ordner kann nicht angelegt werden (Stick schreibgeschützt?): {0} – {1}' -f $ctx.Base,$_.Exception.Message)}}
+            }
+            $pick=@{Nav='Sicherung wählen';Title='Welche WLAN-Sicherung soll zurückgespielt werden?';Kind='choice';Key='folder';Default=0
+                Skip={param($ctx) $ctx.mode -ne 'restore'}
+                Text='Neueste zuerst. Vorgeschlagen ist die neueste Sicherung aus dem Kundenordner, sonst die dieses PCs.'
+                Init={param($ctx,$page)
+                    $found=@()
+                    foreach($source in @(Get-WlanRestoreSources)){
+                        foreach($dir in @(Get-ChildItem -LiteralPath $source.Path -Directory -ErrorAction SilentlyContinue)){
+                            $count=@(Get-ChildItem -LiteralPath $dir.FullName -Filter '*.xml' -File -ErrorAction SilentlyContinue).Count
+                            if($count){$found+=[pscustomobject]@{Dir=$dir;Count=$count;Source=$source}}
+                        }
+                        $loose=@(Get-ChildItem -LiteralPath $source.Path -Filter '*.xml' -File -ErrorAction SilentlyContinue)
+                        if($loose.Count){$found+=[pscustomobject]@{Dir=(Get-Item -LiteralPath $source.Path);Count=$loose.Count;Source=$source;Loose=$true}}
+                    }
+                    $items=@(); $suggestCustomer=-1; $suggestPc=-1
+                    foreach($entry in @($found | Sort-Object {$_.Dir.LastWriteTime} -Descending)){
+                        $thisPc=($entry.Dir.Name -like ($env:COMPUTERNAME+'_*'))
+                        if($entry.Source.Customer -and $suggestCustomer -lt 0){$suggestCustomer=$items.Count}
+                        if($thisPc -and $suggestPc -lt 0){$suggestPc=$items.Count}
+                        $where=if($entry.Source.Customer){'Kundenordner, {0}' -f $entry.Source.Visit}else{'alte Ablage {0}' -f $entry.Source.Path}
+                        $title=if($entry.Loose){'XML-Dateien direkt in der Ablage'}else{$entry.Dir.Name}
+                        $items+=@{Title=$title;Sub=('{0} Profil(e)  ·  {1:dd.MM.yyyy HH:mm}  ·  {2}' -f $entry.Count,$entry.Dir.LastWriteTime,$where);Short=$title;Value=$entry.Dir.FullName;Badge=$(if($entry.Source.Customer){'Kunde'}elseif($thisPc){'dieser PC'}else{$null});BadgeKind='green'}
+                    }
+                    $items+=@{Title='Anderen Ordner wählen …';Sub='Ordner mit den XML-Dateien auswählen';Short='anderer Ordner';Value=$ctx.Base;Browse='Ordner mit den WLAN-Profilen (*.xml) auswählen'}
+                    $page.Items=$items
+                    $page.Default=if($items.Count -eq 1){-1}elseif($suggestCustomer -ge 0){$suggestCustomer}elseif($suggestPc -ge 0){$suggestPc}else{0}
+                }
+                Validate={param($ctx) if(-not @(Get-ChildItem -LiteralPath ([string]$ctx.folder) -Filter '*.xml' -File -ErrorAction SilentlyContinue).Count){return ('Im Ordner liegen keine WLAN-Profile (*.xml): {0}' -f $ctx.folder)}; return $null}
+            }
+            $after=@{Nav='Danach';Title='Sicherung nach dem Import löschen?';Kind='choice';Key='after';Default=0;NextText='Zurückspielen'
+                Skip={param($ctx) $ctx.mode -ne 'restore'}
+                Text={param($ctx) ("Sicherung: {0}`r`n`r`nDie WLAN-Profile werden für alle Benutzer importiert. Die Sicherung enthält die Kennwörter im Klartext." -f $ctx.folder)}
+                Items=@(
+                    @{Title='Sicherung behalten';Sub='z. B. wenn der WLAN-Treiber noch fehlt oder später ein weiterer PC folgt.';Short='behalten';Value='restore'},
+                    @{Title='Sicherung danach löschen';Sub='Nur wenn alle Profile fehlerfrei importiert wurden.';Short='löschen';Value='restore,delete';Badge='Kennwörter';BadgeKind='orange'}
+                )
+            }
+            return @{Ctx=$ctx;Pages=@($mode,$backupInfo,$pick,$after);Build={param($ctx)
+                if($ctx.mode -eq 'backup'){@{Folder=[string]$ctx.Base;Option='backup'}}else{@{Folder=[string]$ctx.folder;Option=[string]$ctx.after}}
+            }}
+        }
+        'bitlocker_disable'{
+            $page=@{Nav='Bestätigen';Title='BitLocker vollständig entschlüsseln';Kind='text';Key='confirm';MustEqual='DEAKTIVIEREN';Value='';NextText='Entschlüsseln'
+                Text=('Das startet die vollständige Entschlüsselung von {0}. Der Wiederherstellungsschlüssel wird vorher ins Protokoll geschrieben.{1}Zur Bestätigung exakt DEAKTIVIEREN eingeben:' -f $env:SystemDrive,"`r`n`r`n")}
+            return @{Ctx=$ctx;Pages=@($page);Build={param($ctx) @{}}}
+        }
+        'system_protection'{
+            $ctx.SafeMode=Test-SafeMode; $ctx.Protection=if($ctx.SafeMode){$null}else{Get-SystemProtectionState}
+            $enable=@{Nav='Computerschutz';Title='Computerschutz aktivieren?';Kind='choice';Key='enable';Default=0
+                Skip={param($ctx) -not $ctx.SafeMode -and $ctx.Protection -and $ctx.Protection.Enabled}
+                Init={param($ctx,$page)
+                    if($ctx.SafeMode){$page.Error='Im abgesicherten Modus kann Windows keine Wiederherstellungspunkte anlegen. Bitte Windows normal starten.'; return}
+                    if($ctx.Protection.BlockedByPolicy){$page.Error=('Der Computerschutz für {0} ist per Gruppenrichtlinie gesperrt und kann hier nicht eingeschaltet werden.' -f $ctx.Protection.Drive); return}
+                    $page.Text=('Der Computerschutz (Systemwiederherstellung) ist für {0} NICHT aktiviert – Windows legt keine Wiederherstellungspunkte an.' -f $ctx.Protection.Drive)
+                }
+                Items=@(@{Title='Jetzt aktivieren';Sub='Der Speicher für Wiederherstellungspunkte wird auf maximal 2 % des Laufwerks begrenzt.';Short='aktivieren';Value='enable';Badge='Empfohlen';BadgeKind='green'},@{Title='Nicht aktivieren';Sub='Es bleibt bei der Prüfung.';Short='nein';Value='none'})
+            }
+            $point=@{Nav='Punkt anlegen';Title='Wiederherstellungspunkt anlegen?';Kind='choice';Key='point';Default=0
+                Skip={param($ctx) $ctx.SafeMode -or -not ($ctx.Protection.Enabled -or $ctx.enable -eq 'enable')}
+                Text={param($ctx) if($ctx.Protection.Enabled){'Der Computerschutz für {0} ist aktiv.' -f $ctx.Protection.Drive}else{'Der Computerschutz wird aktiviert (max. 2 %).'}}
+                Items=@(@{Title='Punkt RECOVERY anlegen';Sub='Ausgangszustand vor weiteren Arbeiten.';Short='anlegen';Value='point'},@{Title='Keinen Punkt anlegen';Sub='';Short='nein';Value='none'})
+            }
+            return @{Ctx=$ctx;Pages=@($enable,$point);Build={param($ctx)
+                $steps=@(); if($ctx.enable -eq 'enable'){$steps+='enable'}; if($ctx.point -eq 'point' -and -not $ctx.SafeMode -and ($ctx.Protection.Enabled -or $ctx.enable -eq 'enable')){$steps+='point'}
+                @{Option=($steps -join ',')}
+            }}
+        }
+        'account_settings'{
+            $intro.Text="Windows Einstellungen > Konten > Ihre Infos wird geöffnet.`r`n`r`nDort auf 'Stattdessen mit einem lokalen Konto anmelden' klicken, die Identität bestätigen und Benutzername sowie Passwort festlegen. Windows meldet danach ab; anschließend mit dem neuen lokalen Konto wieder anmelden."
+            return @{Ctx=$ctx;Pages=@($intro);Launch={param($ctx)
+                Start-Process -FilePath 'ms-settings:yourinfo' -ErrorAction Stop
+                [void](Register-SessionTask -Task $ctx.Label -Status 'Einstellungsseite geöffnet; Kontowechsel muss in Windows abgeschlossen werden.' -LogPath '' -ExitCode $null)
+                if($script:UpdateSessionInfo){& $script:UpdateSessionInfo}
+                'Die Einstellungsseite wurde geöffnet. Den Kontowechsel dort abschließen.'
+            }}
+        }
+        'system_restore_ui'{
+            $intro.Init={param($ctx,$page)
+                $points=@(); try{$points=@(Get-ComputerRestorePoint -ErrorAction Stop)}catch{}
+                if(-not $points.Count){$page.Error="Es sind keine Wiederherstellungspunkte vorhanden (bzw. sie sind nicht lesbar). Über 'Computerschutz / Wiederherstellungspunkt' den Computerschutz einschalten und einen Punkt anlegen."; return}
+                $newest=([Management.ManagementDateTimeConverter]::ToDateTime(($points | Sort-Object SequenceNumber | Select-Object -Last 1).CreationTime)).ToString('dd.MM.yyyy HH:mm')
+                $page.Text=("Die Windows-Systemwiederherstellung wird geöffnet ({0} Wiederherstellungspunkt(e), neuester {1}).`r`n`r`nDort einen Punkt VOR Beginn des Problems wählen. Windows startet danach neu – offene Arbeiten vorher speichern. Eigene Dateien bleiben erhalten; danach installierte Programme und Treiber werden entfernt." -f $points.Count,$newest)
+            }
+            return @{Ctx=$ctx;Pages=@($intro);Launch={param($ctx)
+                Start-Process -FilePath (Get-WindowsToolPath 'rstrui.exe') -ErrorAction Stop
+                [void](Register-SessionTask -Task $ctx.Label -Status 'Systemwiederherstellung geöffnet; Ergebnis nach dem Neustart prüfen.' -LogPath '' -ExitCode $null)
+                if($script:UpdateSessionInfo){& $script:UpdateSessionInfo}
+                'Die Windows-Systemwiederherstellung wurde geöffnet. Das Ergebnis nach dem Neustart prüfen.'
+            }}
+        }
+        default{
+            return @{Ctx=$ctx;Pages=@($intro);Build={param($ctx) @{}}}
+        }
+    }
+}
+
+function Show-Manager {
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+    Enable-DpiAwareness
+    [Windows.Forms.Application]::EnableVisualStyles()
+    $script:DialogScale=Get-DisplayScale
+    # Georgia gehört zum Lieferumfang von Windows 10 und 11 (anders als Bookman Old Style, das nur mit Office kommt).
+    $script:MenuFontFamily='Georgia'
+    if(-not ([Drawing.Text.InstalledFontCollection]::new().Families | Where-Object {$_.Name -eq 'Georgia'})){$script:MenuFontFamily='Segoe UI'}
+
+    $script:TaskCatalog = @(
+        [pscustomobject]@{Id='routine_maintenance';Label='Routine-Wartung';Description='Analysen und Pflege in einem Durchgang: alle Fragen vorab, danach laufen die Aufgaben ohne Rückfrage nacheinander; am Ende ein gemeinsames Ergebnis mit den nächsten Schritten.'},
+        [pscustomobject]@{Id='system_diagnosis';Label='Windows-Systemdiagnose';Description='Liest Systemdaten, Ereignisse, Updates und SMART-Werte (CrystalDiskInfo) und führt DISM/SFC/CHKDSK im Prüfmodus aus.'},
+        [pscustomobject]@{Id='startup_analysis';Label='Startprobleme analysieren';Description='Wertet Startreparatur-Protokoll, ausstehende Updates, Update-Verlauf, Bluescreens, Ereignisse, Geräte mit Fehler und den Startmodus aus und nennt Empfehlungen. Ändert nichts.'},
+        [pscustomobject]@{Id='driver_check';Label='Treiber prüfen';Description='Sucht Geräte ohne bzw. mit fehlerhaftem Treiber, Treiber hinter Bluescreens (BlueScreenView), fehlgeschlagene Treiberinstallationen, nicht signierte und sehr alte Treiber und fragt Windows Update nach neueren Treibern. Nennt das Treiberwerkzeug des Herstellers. Ändert nichts.'},
+        [pscustomobject]@{Id='performance_summary';Label='Leistungsanalyse';Description='Sucht die typischen Bremsen: HDD statt SSD, zu wenig RAM, Startdauer und Startbremsen laut Windows, Autostart, CPU-Last/-Drosselung, Energieplan, doppelter Virenschutz, voller Speicher, fehlender Neustart. Ändert nichts.'},
+        [pscustomobject]@{Id='cleanup';Label='Bereinigung (Temp & Caches)';Description='Zeigt alle Teile mit Größe zum An- und Abwählen: Benutzer-Temp und Programm-Caches, Browser-Caches, Windows-Temp und Fehlerberichte (älter als 30 Tage), Update-Caches, Komponentenspeicher und – falls vorhanden – Windows.old, Speicherabbilder, Ruhezustandsdatei. Danach werden die gewählten Teile in einem Durchgang bereinigt.'},
+        [pscustomobject]@{Id='optimize_volumes';Label='Interne Laufwerke optimieren';Description='Passend zum Laufwerkstyp: SSD = TRIM, Festplatte (HDD) = Defragmentierung. Externe Laufwerke werden nicht angefasst. Prüft, ob die automatische Optimierung von Windows aktiv ist.'},
+        [pscustomobject]@{Id='repair_windows';Label='Windows reparieren';Description='Legt einen Wiederherstellungspunkt an und führt DISM CheckHealth, ScanHealth und RestoreHealth, SFC /scannow und CHKDSK /scan aus.'},
+        [pscustomobject]@{Id='repair_update';Label='Windows-Update reparieren';Description='Legt einen Wiederherstellungspunkt an, sichert Update-Caches durch Umbenennen, startet Dienste neu und führt DISM/SFC aus.'},
+        [pscustomobject]@{Id='driver_install';Label='Treiber installieren (Windows Update)';Description='Installiert die bei ''Treiber prüfen'' von Windows Update angebotenen Treiber nach Auswahl. Vorher Wiederherstellungspunkt.'},
+        [pscustomobject]@{Id='remove_update';Label='Kumulatives Update entfernen';Description='Zeigt die installierten kumulativen Updates; entfernt das gewählte nach Eingabe von ENTFERNEN. Vorher Wiederherstellungspunkt bzw. Registry-Sicherung.'},
+        [pscustomobject]@{Id='pause_updates';Label='Windows Update pausieren';Description='Pausiert Windows Update für 1 bis 35 Tage (0 = Pause aufheben), z. B. nach dem Entfernen eines fehlerhaften Updates.'},
+        [pscustomobject]@{Id='safemode_exit';Label='Abgesicherten Modus beenden';Description='Entfernt den dauerhaften abgesicherten Modus aus der Startkonfiguration; optional Startprotokollierung (ntbtlog.txt) ein- oder ausschalten.'},
+        [pscustomobject]@{Id='system_protection';Label='Computerschutz / Wiederherstellungspunkt';Description='Prüft, ob der Computerschutz (Systemwiederherstellung) aktiv ist, aktiviert ihn auf Wunsch (max. 2 % des Laufwerks) und legt auf Wunsch den Wiederherstellungspunkt RECOVERY an.'},
+        [pscustomobject]@{Id='system_restore_ui';Label='Systemwiederherstellung (Windows)';Description='Öffnet die Windows-Systemwiederherstellung (rstrui.exe), um Windows auf einen früheren Wiederherstellungspunkt zurückzusetzen.'},
+        [pscustomobject]@{Id='backup_data';Label='Benutzerdaten sichern';Description='Wähle zuerst ein Windows-Quelllaufwerk, auch eine Kundenplatte per USB, danach ein Ziel. Gesichert werden persönliche (auch verschobene) Ordner aller Benutzerprofile – im selben Format wie WinLiveStick.'},
+        [pscustomobject]@{Id='restore_data';Label='Benutzerdaten wiederherstellen';Description='Kopiert Sicherungsdaten (System-Service-Kit oder WinLiveStick) in das angemeldete Benutzerkonto zurück. Zusätzliche Zieldateien werden nicht gelöscht.'},
+        [pscustomobject]@{Id='data_transfer';Label='Datenumzug (alte Platte am USB)';Description='Neuer PC: Daten vom alten Benutzerprofil einer per USB angeschlossenen Platte direkt in das angemeldete Konto übernehmen (eigenes Fenster mit Ablauf, Programmliste auf den Desktop).'},
+        [pscustomobject]@{Id='wlan_profiles';Label='WLAN-Profile sichern / zurückspielen';Description='Sichert alle gespeicherten WLAN-Netze (mit Kennwort) bzw. spielt eine Sicherung für alle Benutzer zurück. Ablage im Kundenordner: <Kunde>\<Datum Uhrzeit>\WLAN-Profile\<Computername>_<Datum>; beim Zurückspielen werden alle Sicherungen des Kunden durchsucht.'},
+        [pscustomobject]@{Id='bitlocker_disable';Label=('BitLocker {0} vollständig entschlüsseln' -f $env:SystemDrive);Description=('Protokolliert den Wiederherstellungsschlüssel und startet nach ausdrücklicher Texteingabe die vollständige Entschlüsselung von {0}.' -f $env:SystemDrive)},
+        [pscustomobject]@{Id='account_settings';Label='Zu lokalem Konto wechseln';Description='Öffnet Windows Einstellungen > Konten > Ihre Infos und zeigt die nötigen Schritte. Windows verlangt deine interaktive Bestätigung.'},
+        [pscustomobject]@{Id='tool_adwcleaner';Label='AdwCleaner';Description='Startet AdwCleaner aus dem mitgelieferten Tools-Ordner.'},
+        [pscustomobject]@{Id='tool_hwmonitor';Label='HWMonitor';Description='Startet HWMonitor aus dem mitgelieferten Tools-Ordner.'},
+        [pscustomobject]@{Id='tool_emsisoft';Label='Emsisoft Emergency Kit';Description='Startet den Scanner aus dem mitgelieferten Emsisoft Emergency Kit.'},
+        [pscustomobject]@{Id='tool_heavyload';Label='HeavyLoad';Description='Startet HeavyLoad aus dem mitgelieferten Tools-Ordner.'},
+        [pscustomobject]@{Id='tool_crystaldiskinfo';Label='CrystalDiskInfo';Description='Zeigt SMART- und Zustandsdaten der erkannten Laufwerke mit CrystalDiskInfo.'},
+        [pscustomobject]@{Id='cpu_stress';Label='Hardwaretest (CPU/RAM)';Description='CPU: y-cruncher bzw. Prime95 prüfen, ob der Prozessor unter Last falsch rechnet (z. B. Intel 13./14. Gen). RAM: Windows-Speicherdiagnose beim Neustart. Ergebnis kommt in den Bericht.'}
+    )
+
+    $form = [Windows.Forms.Form]::new()
+    $script:MainForm = $form
+    $form.Text = "System-Service-Kit v$($script:KitVersion)"
+    # Entwurfsgröße 1280x860 (96 dpi). Vor dem Anzeigen wird alles einheitlich auf den Bildschirm skaliert (Set-FormScale).
+    $form.StartPosition = 'Manual'
+    $form.FormBorderStyle = 'FixedSingle'
+    $form.MaximizeBox = $false
+    $form.ClientSize = [Drawing.Size]::new(1280,860)
+    $form.Font = [Drawing.Font]::new('Segoe UI',9)
+    $form.BackColor = [Drawing.Color]::FromArgb(0,31,75)
+    $form.BackgroundImageLayout = 'Zoom'
+    $script:UiImages = New-Object 'System.Collections.Generic.List[System.Drawing.Image]'
+    $iconPath = Join-Path $PSScriptRoot 'GUI-Assets\system-service-kit.exe.ico'
+    if (Test-Path -LiteralPath $iconPath -PathType Leaf) {
+        $script:AppIcon = [Drawing.Icon]::new($iconPath)
+        $form.Icon = $script:AppIcon
+    }
+    # Hintergrund (Kit 1.17): Bild mit Titel, PC-Motiv, Karten, Gruppensymbolen und -überschriften (doppelte Auflösung, wird nach
+    # dem Skalieren einmal passend vorberechnet). Menüpunkte, Kunde/Sitzung und Knöpfe werden darüber gezeichnet.
+    # Kartenmaße müssen zum Bild passen: Karte (Links, Oben, Breite); Einträge ab Oben+69, Höhe 31, Abstand 33, links +15.
+    $themePath = Join-Path $PSScriptRoot 'GUI-Assets\Theme Service.png'
+    $script:ThemeImage=$null
+    if (Test-Path -LiteralPath $themePath -PathType Leaf) {
+        $script:ThemeImage = [Drawing.Image]::FromFile($themePath)
+        [void]$script:UiImages.Add($script:ThemeImage)
+        $form.BackgroundImage = $script:ThemeImage
+    }
+    Set-ControlDoubleBuffered $form
+    $rightPanel=$form
+    $script:MenuItemState=@{}; $script:PillButtonState=@{}
+
+    $versionLabel=[Windows.Forms.Label]::new(); $versionLabel.Name='version'; $versionLabel.Text=''; $versionLabel.Location=[Drawing.Point]::new(40,108); $versionLabel.Size=[Drawing.Size]::new(108,24); $versionLabel.BackColor=[Drawing.Color]::Transparent; $versionLabel.Font=[Drawing.Font]::new('Segoe UI Semibold',9)
+    $script:PillButtonState['version']=@{Style='glass';Icon='';Text=('Version {0}' -f $script:KitVersion);Hover=$false}
+    $versionLabel.Add_Paint({param($sender,$e) Invoke-PillButtonPaint -Control $sender -Graphics $e.Graphics}); $form.Controls.Add($versionLabel)
+
+    $script:OperationBox=[Windows.Forms.ComboBox]::new(); $script:OperationBox.DropDownStyle='DropDownList'
+    foreach($task in $script:TaskCatalog){[void]$script:OperationBox.Items.Add($task.Label)}
+    $script:TaskLinks=@{}
+    $menuGroups=@(
+        [pscustomobject]@{Left=416;Top=40;Width=414;Ids=@('system_diagnosis','startup_analysis','driver_check','performance_summary','cleanup','optimize_volumes')},
+        [pscustomobject]@{Left=416;Top=358;Width=414;Ids=@('backup_data','restore_data','data_transfer','wlan_profiles')},
+        [pscustomobject]@{Left=850;Top=40;Width=400;Ids=@('repair_windows','repair_update','driver_install','remove_update','pause_updates','safemode_exit')},
+        [pscustomobject]@{Left=850;Top=358;Width=400;Ids=@('bitlocker_disable','account_settings','tool_adwcleaner','tool_hwmonitor','tool_emsisoft','tool_heavyload','cpu_stress','tool_crystaldiskinfo')}
+    )
+    # Farbpunkt: grün = bereinigen/optimieren, orange = ändert das System, blau = nur prüfen bzw. Programm starten.
+    $greenIds=@('cleanup','optimize_volumes')
+    $orangeIds=@('repair_windows','repair_update','driver_install','remove_update','pause_updates','safemode_exit','bitlocker_disable','account_settings')
+    foreach($group in $menuGroups){
+        $menuY=$group.Top+69
+        foreach($id in $group.Ids){
+            $task=$script:TaskCatalog | Where-Object {$_.Id -eq $id} | Select-Object -First 1
+            if(-not $task){continue}
+            $kind=if($greenIds -contains $id){'green'}elseif($orangeIds -contains $id){'orange'}else{'blue'}
+            $script:MenuItemState[$id]=@{Kind=$kind;Hover=$false;Selected=$false}
+            $link=[Windows.Forms.Label]::new(); $link.Text=''; $link.Tag=$task; $link.Location=[Drawing.Point]::new($group.Left+15,$menuY); $link.Size=[Drawing.Size]::new($group.Width-30,31)
+            $link.BackColor=[Drawing.Color]::Transparent; $link.Cursor=[Windows.Forms.Cursors]::Hand; $link.Font=[Drawing.Font]::new('Segoe UI Semibold',11)
+            Set-ControlDoubleBuffered $link
+            $link.Add_Paint({param($sender,$e) Invoke-MenuItemPaint -Control $sender -Graphics $e.Graphics})
+            $link.Add_MouseEnter({$script:MenuItemState[$this.Tag.Id].Hover=$true;$this.Invalidate()})
+            $link.Add_MouseLeave({$script:MenuItemState[$this.Tag.Id].Hover=$false;$this.Invalidate()})
+            $link.Add_EnabledChanged({$script:MenuItemState[$this.Tag.Id].Hover=$false;$this.Invalidate()})
+            $link.Add_Click({
+                $task=$this.Tag
+                # Während eine Aufgabe läuft, sind nur externe Tools und die Kontoeinstellungen startbar.
+                if($script:CurrentWorker -and -not $script:CurrentWorker.HasExited -and $task.Id -notlike 'tool_*' -and $task.Id -notin 'data_transfer','cpu_stress'){& $script:ShowBusyMessage; return}
+                $script:SourceDrivePath=''
+                $script:OperationBox.SelectedItem=$task.Label
+                & $script:RunSelectedTask
+            })
+            $form.Controls.Add($link); $script:TaskLinks[$id]=$link
+            $menuY += 33
+        }
+    }
+    $script:OperationBox.SelectedIndex=-1
+    # Links oben: Routine-Wartung (mehrere Analysen und Pflegeaufgaben in einem Durchgang).
+    $routineTask=$script:TaskCatalog | Where-Object {$_.Id -eq 'routine_maintenance'} | Select-Object -First 1
+    $routineButton=New-PillButton -Parent $form -Name 'btn_routine_maintenance' -Text $routineTask.Label -Style 'green' -Icon 'play' -X 40 -Y 166 -Width 330 -Height 52
+    $routineButton.Font=[Drawing.Font]::new('Segoe UI Semibold',12.5)
+    $routineButton.Tag=$routineTask
+    $routineButton.Add_Click({
+        if($script:CurrentWorker -and -not $script:CurrentWorker.HasExited){& $script:ShowBusyMessage; return}
+        $script:SourceDrivePath=''; $script:OperationBox.SelectedItem=$this.Tag.Label
+        & $script:RunSelectedTask
+    })
+    $script:TaskLinks['routine_maintenance']=$routineButton
+    $routineHint=[Windows.Forms.Label]::new(); $routineHint.UseMnemonic=$false; $routineHint.Text='Analysen + Bereinigung in einem Durchgang'; $routineHint.Location=[Drawing.Point]::new(48,224); $routineHint.Size=[Drawing.Size]::new(330,22)
+    $routineHint.BackColor=[Drawing.Color]::Transparent; $routineHint.ForeColor=[Drawing.Color]::FromArgb(225,236,248); $routineHint.Font=[Drawing.Font]::new('Segoe UI',9.5); $form.Controls.Add($routineHint)
+    # Unten links (wie beim WinLiveStick): Computerschutz und Systemwiederherstellung als runde Knöpfe.
+    foreach($footer in @(@('system_protection',40,372,'shield'),@('system_restore_ui',424,312,'restore'))){
+        $task=$script:TaskCatalog | Where-Object {$_.Id -eq $footer[0]} | Select-Object -First 1
+        $link=New-PillButton -Parent $form -Name ('btn_'+$footer[0]) -Text $task.Label -Style 'glass' -Icon $footer[3] -X $footer[1] -Y 784 -Width $footer[2]
+        $link.Tag=$task
+        $link.Add_Click({
+            $task=$this.Tag
+            if($script:CurrentWorker -and -not $script:CurrentWorker.HasExited -and $task.Id -ne 'system_restore_ui'){& $script:ShowBusyMessage; return}
+            $script:SourceDrivePath=''; $script:OperationBox.SelectedItem=$task.Label
+            & $script:RunSelectedTask
+        })
+        $script:TaskLinks[$footer[0]]=$link
+    }
+
+    $script:DescriptionLabel=[Windows.Forms.Label]::new(); $script:DescriptionLabel.Visible=$false; $form.Controls.Add($script:DescriptionLabel)
+    $script:FolderLabel=[Windows.Forms.Label]::new(); $script:FolderLabel.Text='Ordner'; $script:FolderLabel.Visible=$false; $form.Controls.Add($script:FolderLabel)
+    $script:FolderBox=[Windows.Forms.TextBox]::new(); $script:FolderBox.Visible=$false; $form.Controls.Add($script:FolderBox)
+    $script:BrowseButton=[Windows.Forms.Button]::new(); $script:BrowseButton.Text='Durchsuchen…'; $script:BrowseButton.Visible=$false; $form.Controls.Add($script:BrowseButton)
+
+    $script:RunButton=[Windows.Forms.Button]::new(); $script:RunButton.Text=''; $script:RunButton.Visible=$false; $form.Controls.Add($script:RunButton)
+    $script:SaveReportButton=New-PillButton -Parent $form -Name 'btn_report' -Text 'Bericht erstellen / aufrufen' -Style 'green' -Icon 'report' -X 850 -Y 784 -Width 250
+    $script:OpenReportButton=$null
+    $script:ExitButton=New-PillButton -Parent $form -Name 'btn_exit' -Text 'Beenden' -Style 'grey' -Icon '' -X 1114 -Y 784 -Width 136
+    $script:ExitButton.Add_Click({$form.Close()})
+    $script:StatusLabel=[Windows.Forms.Label]::new(); $script:StatusLabel.Text=''; $script:StatusLabel.Location=[Drawing.Point]::new(40,742); $script:StatusLabel.Size=[Drawing.Size]::new(1210,26); $script:StatusLabel.BackColor=[Drawing.Color]::Transparent; $script:StatusLabel.ForeColor=[Drawing.Color]::White; $script:StatusLabel.Font=[Drawing.Font]::new('Segoe UI Semibold',10); $script:StatusLabel.TextAlign='MiddleLeft'; $form.Controls.Add($script:StatusLabel)
+    # Klick auf die Statuszeile zeigt ein ausgeblendetes Fortschrittsfenster wieder an.
+    $script:StatusLabel.Cursor=[Windows.Forms.Cursors]::Hand; $script:StatusLabel.Add_Click({[void](Show-RunningTaskWindow)})
+    $script:ShowBusyMessage={
+        # Kein Extrafenster: das laufende Aufgabenfenster nach vorn holen, Hinweis in der Statuszeile.
+        [void](Show-RunningTaskWindow)
+        $script:StatusLabel.Text='Es läuft bereits eine Aufgabe – bitte den Abschluss abwarten. Externe Tools und der Datenumzug gehen nebenbei.'
+    }
+    try{$script:InteractiveUser=Get-InteractiveUser}catch{$script:InteractiveUser=[pscustomobject]@{Sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value;Name=[Security.Principal.WindowsIdentity]::GetCurrent().Name;ProfilePath=$env:USERPROFILE;IsCurrent=$true;OneDrive=@{}}}
+    $script:ReportCustomer=$null; $script:Visit=$null; $script:ReportSavedCount=0; $script:CurrentTaskId=$null; $script:LastDriverUpdatesFile=$null
+    # Karte "Kunde / Sitzung" (Überschriften KUNDE und SITZUNG stehen im Hintergrundbild).
+    $script:CustomerValueLabel=[Windows.Forms.Label]::new(); $script:CustomerValueLabel.UseMnemonic=$false; $script:CustomerValueLabel.Location=[Drawing.Point]::new(434,630); $script:CustomerValueLabel.Size=[Drawing.Size]::new(380,24); $script:CustomerValueLabel.BackColor=[Drawing.Color]::Transparent; $script:CustomerValueLabel.ForeColor=[Drawing.Color]::White; $script:CustomerValueLabel.Font=[Drawing.Font]::new('Segoe UI Semibold',11); $script:CustomerValueLabel.AutoEllipsis=$true; $form.Controls.Add($script:CustomerValueLabel)
+    $script:SessionValueLabel=[Windows.Forms.Label]::new(); $script:SessionValueLabel.Location=[Drawing.Point]::new(434,674); $script:SessionValueLabel.Size=[Drawing.Size]::new(380,24); $script:SessionValueLabel.BackColor=[Drawing.Color]::Transparent; $script:SessionValueLabel.ForeColor=[Drawing.Color]::White; $script:SessionValueLabel.Font=[Drawing.Font]::new('Segoe UI Semibold',11); $form.Controls.Add($script:SessionValueLabel)
+    $script:CustomerLink=[Windows.Forms.LinkLabel]::new(); $script:CustomerLink.Location=[Drawing.Point]::new(612,613); $script:CustomerLink.Size=[Drawing.Size]::new(200,20); $script:CustomerLink.TextAlign='TopRight'; $script:CustomerLink.LinkColor=[Drawing.Color]::FromArgb(159,240,196); $script:CustomerLink.ActiveLinkColor=[Drawing.Color]::White; $script:CustomerLink.VisitedLinkColor=[Drawing.Color]::FromArgb(159,240,196); $script:CustomerLink.LinkBehavior='AlwaysUnderline'; $script:CustomerLink.BackColor=[Drawing.Color]::Transparent; $script:CustomerLink.Font=[Drawing.Font]::new('Segoe UI Semibold',9.5); $script:CustomerLink.Text='Kunde festlegen'; $form.Controls.Add($script:CustomerLink)
+    $script:UpdateSessionInfo={
+        $done=@($script:SessionTasks | Where-Object {$_.Status -ne 'Läuft'}).Count
+        $script:SessionValueLabel.Text=('{0} {1} erledigt  ·  seit {2:HH:mm} Uhr' -f $done,$(if($done -eq 1){'Aufgabe'}else{'Aufgaben'}),$script:SessionStartedAt)
+    }
+    $script:UpdateCustomerLink={
+        if($script:Visit){$script:CustomerValueLabel.Text=('{0}  ·  {1}' -f $script:Visit.Customer,$script:Visit.Device); $script:CustomerLink.Text='Kunde wechseln'}
+        else{$script:CustomerValueLabel.Text='noch nicht festgelegt'; $script:CustomerLink.Text='Kunde festlegen'}
+        & $script:UpdateSessionInfo
+    }
+    $script:CustomerLink.Add_LinkClicked({
+        if($script:CurrentWorker -and -not $script:CurrentWorker.HasExited){& $script:ShowBusyMessage; return}
+        if($script:Visit -and $script:SessionTasks.Count -gt $script:ReportSavedCount){
+            $answer=[Windows.Forms.MessageBox]::Show($form,("Für {0} wurde noch kein Sitzungsbericht gespeichert.`r`n`r`nJetzt erstellen?" -f $script:Visit.Customer),'Kunde wechseln','YesNoCancel','Question')
+            if($answer -eq [Windows.Forms.DialogResult]::Cancel){return}
+            if($answer -eq [Windows.Forms.DialogResult]::Yes){Save-SessionReport -Owner $form}
+        }
+        $script:SessionTasks.Clear(); $script:ReportSavedCount=0; $script:SessionStartedAt=Get-Date; $script:Baseline=Get-KitStateSnapshot
+        Select-KitCustomerVisit; & $script:UpdateCustomerLink
+    })
+    $form.Add_Shown({ & $script:UpdateCustomerLink; Select-KitCustomerVisit; & $script:UpdateCustomerLink })
+    if(Test-SafeMode){$script:StatusLabel.Text=('Abgesicherter Modus ({0}): Wiederherstellungspunkte nicht möglich – vor Änderungen wird die Registry gesichert.' -f $env:SAFEBOOT_OPTION)}
+
+    $script:CurrentWorker=$null; $script:CurrentLogPath=$null; $script:LogReadOffset=0
+    $script:ProgressForm=$null; $script:ProgressLogBox=$null; $script:ProgressStatusLabel=$null; $script:ProgressCloseButton=$null
+    $script:SessionStartedAt=Get-Date; $script:Baseline=Get-KitStateSnapshot
+    $script:SessionTasks=New-Object 'System.Collections.Generic.List[object]'
+    $script:CurrentSessionTask=$null
+    $script:SaveReportButton.Add_Click({
+        $choice=Show-ReportChoiceDialog -Owner $form
+        if($choice -eq 'Create'){Save-SessionReport -Owner $form}
+        elseif($choice -eq 'Open'){Open-SavedReport -Owner $form}
+    })
+    $script:LogTimer=[Windows.Forms.Timer]::new(); $script:LogTimer.Interval=500
+    $script:LogTimer.Add_Tick({
+        Add-ProgressText (Read-LogIncrement)
+        if ($script:CurrentWorker -and $script:CurrentWorker.HasExited) {
+            Add-ProgressText (Read-LogIncrement)
+            $exitCode=$script:CurrentWorker.ExitCode
+            # 0 = ohne Befund, 2 = abgeschlossen mit Warnungen (z. B. Robocopy-, DISM- oder SMART-Befunde), sonst Fehler.
+            $statusText=switch([int]$exitCode){0{'Abgeschlossen'}2{'Abgeschlossen mit Warnungen'}default{'Mit Fehler beendet'}}
+            if($script:CurrentSessionTask){$script:CurrentSessionTask.ExitCode=[int]$exitCode;$script:CurrentSessionTask.FinishedAt=Get-Date;$script:CurrentSessionTask.Status=$statusText;$script:CurrentSessionTask=$null}
+            $script:StatusLabel.Text=if($exitCode -eq 0){$statusText}else{"$statusText (Code $exitCode) – Details im Protokoll"}
+
+            $script:RunButton.Enabled=$true; $script:OperationBox.Enabled=$true; $script:FolderBox.Enabled=$true; $script:BrowseButton.Enabled=$true
+            foreach($taskLink in $script:TaskLinks.Values){$taskLink.Enabled=$true}
+            $script:CurrentWorker.Dispose(); $script:CurrentWorker=$null; $script:LogTimer.Stop()
+            & $script:UpdateSessionInfo
+            # Treiberliste für "Treiber installieren" merken.
+            if($script:CurrentTaskId -eq 'driver_check' -and $script:CurrentLogPath){$driverFile=[IO.Path]::ChangeExtension($script:CurrentLogPath,'.treiber.json'); if(Test-Path -LiteralPath $driverFile){$script:LastDriverUpdatesFile=$driverFile}}
+            # Ergebnis im Aufgabenfenster zeigen; nach den Analysen mit den empfohlenen nächsten Schritten.
+            $recItems=@(); $noneText=''
+            if($script:CurrentTaskId -in @('system_diagnosis','startup_analysis','driver_check','performance_summary') -and $script:CurrentLogPath){
+                $recFile=[IO.Path]::ChangeExtension($script:CurrentLogPath,'.empfehlungen.json')
+                if(Test-Path -LiteralPath $recFile){
+                    try{
+                        $data=[IO.File]::ReadAllText($recFile,[Text.Encoding]::UTF8) | ConvertFrom-Json
+                        $recItems=@($data.Recs | Where-Object {$_.Text} | ForEach-Object {[string]$_.Text})
+                        if(-not $recItems.Count){$noneText='Keine Auffälligkeiten. '+[string]$data.None}
+                    }catch{}
+                }
+            }
+            if(-not (Complete-TaskWindowRun -ExitCode ([int]$exitCode) -StatusText $statusText -Recommendations $recItems -NoneText $noneText) -and ($recItems.Count -or $noneText)){
+                $text=if($recItems.Count){"Empfohlene nächste Schritte:`r`n`r`n"+((@(for($i=0;$i -lt [Math]::Min(6,$recItems.Count);$i++){'{0}. {1}' -f ($i+1),$recItems[$i]})) -join "`r`n`r`n")}else{$noneText}
+                [Windows.Forms.MessageBox]::Show($script:MainForm,$text,'Ergebnis der Analyse','OK','Information') | Out-Null
+            }
+        }
+    })
+
+    $script:OperationBox.Add_SelectedIndexChanged({
+        $selected=$script:TaskCatalog | Where-Object { $_.Label -eq [string]$script:OperationBox.SelectedItem } | Select-Object -First 1
+        if (-not $selected) { return }
+        $script:DescriptionLabel.Text=$selected.Description
+        $needsFolder=$selected.Id -in @('backup_data','restore_data')
+        $script:FolderLabel.Visible=$false; $script:FolderBox.Visible=$false; $script:BrowseButton.Visible=$false
+        $script:FolderLabel.Text=if($selected.Id -eq 'backup_data'){'Zielordner für Sicherung'}else{'Ordner der Sicherung'}
+        foreach($taskId in @($script:MenuItemState.Keys)){$isSelected=($taskId -eq $selected.Id); if($script:MenuItemState[$taskId].Selected -ne $isSelected){$script:MenuItemState[$taskId].Selected=$isSelected; $script:TaskLinks[$taskId].Invalidate()}}
+    })
+    $script:OperationBox.SelectedIndex=0
+    $script:BrowseButton.Add_Click({
+        $selected=$script:TaskCatalog | Where-Object { $_.Label -eq [string]$script:OperationBox.SelectedItem } | Select-Object -First 1
+        $description=if($selected.Id -eq 'backup_data'){'Zielordner für die Sicherung auswählen'}else{'Sicherungsordner auswählen'}
+        $path=Show-FolderPicker -Description $description -SelectedPath $script:FolderBox.Text -CreateNewFolder $true
+        if($path){$script:FolderBox.Text=$path}
+    })
+
+    $script:RunSelectedTask = {
+        # Jede Aufgabe läuft in ihrem Aufgabenfenster (Open-TaskWindow): Rückfragen, Ablauf und Ergebnis in EINEM Fenster.
+        # Ausnahmen: Datenumzug (eigenes Fenster im gleichen Stil) und externe Programme (Tools-Ordner).
+        $selected=$script:TaskCatalog | Where-Object { $_.Label -eq [string]$script:OperationBox.SelectedItem } | Select-Object -First 1
+        if(-not $selected){return}
+        if($selected.Id -eq 'data_transfer'){
+            # Datenumzug (Tools\Datenumzug, auch als eigenständiges Werkzeug nutzbar): Zielkonto = angemeldeter Benutzer, Protokolle im Kundenordner.
+            $tool=Join-Path $PSScriptRoot 'Tools\Datenumzug\Datenumzug.ps1'
+            if(-not (Test-Path -LiteralPath $tool -PathType Leaf)){Show-MissingToolDialog -Owner $form -Title 'Datenumzug fehlt' -ToolPath $tool -Url '';return}
+            $transferUser=$script:InteractiveUser
+            $transferProfile=if($transferUser -and $transferUser.ProfilePath){[string]$transferUser.ProfilePath}else{$env:USERPROFILE}
+            $transferSid=if($transferUser -and $transferUser.Sid){[string]$transferUser.Sid}else{[Security.Principal.WindowsIdentity]::GetCurrent().User.Value}
+            $transferArgs='-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}" -TargetProfile "{1}" -TargetSid {2}' -f $tool,$transferProfile.TrimEnd('\'),$transferSid
+            $transferLogs=if($script:Visit){Join-Path $script:Visit.VisitDir 'Datenumzug'}else{''}
+            if($transferLogs){$transferArgs+=(' -LogRoot "{0}"' -f $transferLogs.TrimEnd('\'))}
+            try{Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList $transferArgs -WindowStyle Hidden -ErrorAction Stop | Out-Null;[void](Register-SessionTask -Task $selected.Label -Status ('Datenumzug gestartet (Zielkonto {0}); Ergebnis im Datenumzug-Fenster{1}.' -f (Split-Path -Leaf $transferProfile),$(if($transferLogs){", Protokolle in $transferLogs"}else{''})) -LogPath '' -ExitCode $null)}catch{[Windows.Forms.MessageBox]::Show($form,$_.Exception.Message,'Datenumzug konnte nicht gestartet werden','OK','Error')|Out-Null}
+            return
+        }
+        if($selected.Id -eq 'cpu_stress'){Show-CpuStressDialog -Owner $form; return}
+        if($selected.Id -like 'tool_*'){
+            if(-not $script:ToolPaths[$selected.Id]){[Windows.Forms.MessageBox]::Show($form,("{0} ist für diese Windows-Variante ({1}) nicht verfügbar." -f $selected.Label,$script:OsArchitecture),'Tool nicht verfügbar','OK','Information')|Out-Null;return}
+            $tool=Join-Path $PSScriptRoot $script:ToolPaths[$selected.Id]
+            if(-not (Test-Path -LiteralPath $tool -PathType Leaf)){Show-MissingToolDialog -Owner $form -Title ('{0} fehlt' -f $selected.Label) -ToolPath $tool -Url $script:ToolDownloads[$selected.Id];return}
+            try{Start-Process -FilePath $tool -WorkingDirectory (Split-Path -Parent $tool) -ErrorAction Stop | Out-Null;[void](Register-SessionTask -Task $selected.Label -Status 'Programm gestartet; Abschlussstatus wird vom Tool selbst angezeigt.' -LogPath '' -ExitCode $null)}catch{[Windows.Forms.MessageBox]::Show($form,$_.Exception.Message,'Tool konnte nicht gestartet werden','OK','Error')|Out-Null}
+            return
+        }
+        # Interne Aufgaben laufen nacheinander (externe Tools oben dürfen parallel starten).
+        if($script:CurrentWorker -and -not $script:CurrentWorker.HasExited){& $script:ShowBusyMessage; return}
+        Open-TaskWindow -Task $selected
+    }
+    $script:RunButton.Add_Click({ & $script:RunSelectedTask })
+
+    $form.Add_FormClosing({
+        param($sender,$eventArgs)
+        if($script:CurrentWorker -and -not $script:CurrentWorker.HasExited){
+            $answer=[Windows.Forms.MessageBox]::Show($sender,'Eine Aufgabe läuft noch. Wenn du jetzt beendest, wird die Aufgabe abgebrochen. Wirklich beenden?','Aufgabe abbrechen und beenden','YesNo','Warning')
+            if($answer -ne [Windows.Forms.DialogResult]::Yes){$eventArgs.Cancel=$true;return}
+            try{
+                $taskkill=Join-Path $env:WINDIR 'System32\taskkill.exe'
+                Start-Process -FilePath $taskkill -ArgumentList @('/PID',[string]$script:CurrentWorker.Id,'/T','/F') -WindowStyle Hidden -Wait -ErrorAction Stop | Out-Null
+            }catch{try{Stop-Process -Id $script:CurrentWorker.Id -Force -ErrorAction SilentlyContinue}catch{}}
+            if($script:CurrentSessionTask){$script:CurrentSessionTask.Status='Abgebrochen durch Benutzer';$script:CurrentSessionTask.FinishedAt=Get-Date;$script:CurrentSessionTask.ExitCode=1}
+            $script:CurrentWorker=$null
+        }
+    })
+    $form.Add_FormClosed({
+        if($script:UiImages){foreach($image in $script:UiImages){$image.Dispose()};$script:UiImages.Clear()}
+        if($script:AppIcon){$script:AppIcon.Dispose();$script:AppIcon=$null}
+    })
+    # An Bildschirmauflösung und Windows-Skalierung anpassen: so groß wie möglich, ohne Scrollen, mittig auf dem aktuellen Bildschirm.
+    $mainScale=Get-FitScale -DesignWidth 1280 -DesignHeight 860 -MaxScale ($script:DialogScale*1.35) -Fill 0.94
+    # Snap Layouts / Andocken (Kit 1.35): Fenster in der Größe veränderbar und maximierbar. Alle Steuerelemente liegen auf
+    # einer "Bühne" in Entwurfsgröße 1280x860, die bei jeder Größenänderung einheitlich skaliert und mittig gesetzt wird
+    # (Seitenverhältnis bleibt, Ränder in Hintergrundfarbe). Positionen/Größen/Schriften werden aus den Entwurfswerten neu
+    # berechnet, damit sich beim häufigen Andocken keine Rundungsfehler aufsummieren.
+    $form.AutoScaleMode=[Windows.Forms.AutoScaleMode]::None
+    $stage=[Windows.Forms.Panel]::new(); $stage.Location=[Drawing.Point]::new(0,0); $stage.Size=[Drawing.Size]::new(1280,860); $stage.BackColor=$form.BackColor
+    Set-ControlDoubleBuffered $stage
+    $children=@($form.Controls | ForEach-Object { $_ }); $form.Controls.Clear(); $stage.Controls.AddRange([Windows.Forms.Control[]]$children); $form.Controls.Add($stage); $form.BackgroundImage=$null
+    $layout=New-Object 'System.Collections.Generic.List[object]'
+    $pending=New-Object 'System.Collections.Generic.Queue[System.Windows.Forms.Control]'; foreach($c in $stage.Controls){$pending.Enqueue($c)}
+    while($pending.Count){$c=$pending.Dequeue(); [void]$layout.Add([pscustomobject]@{Control=$c;Bounds=$c.Bounds;Font=$c.Font}); foreach($child in $c.Controls){$pending.Enqueue($child)}}
+    $script:Stage=[pscustomobject]@{Panel=$stage;Layout=$layout.ToArray();Scale=0.0;Image=$null;InSizeMove=$false}
+    if($script:ThemeImage){ try{ $form.BackColor=$script:ThemeImage.GetPixel(4,$script:ThemeImage.Height-4) }catch{} }
+    $stage.BackColor=$form.BackColor
+    Set-StageScale -Factor $mainScale
+    $form.ClientSize=$stage.Size
+    $form.FormBorderStyle='Sizable'; $form.MaximizeBox=$true
+    $form.MinimumSize=[Drawing.Size]::new([int](640+$form.Width-$form.ClientSize.Width),[int](430+$form.Height-$form.ClientSize.Height))
+    $form.Add_ResizeBegin({$script:Stage.InSizeMove=$true})
+    $form.Add_ResizeEnd({$script:Stage.InSizeMove=$false; Update-StageLayout})
+    # Maximieren, Snap Layouts und Andocken lösen nur Resize aus (kein ResizeEnd); beim Ziehen erst am Ende neu berechnen.
+    $form.Add_Resize({if(-not $script:Stage.InSizeMove){Update-StageLayout}else{Set-StagePosition}})
+    $workingArea=[Windows.Forms.Screen]::FromPoint([Windows.Forms.Cursor]::Position).WorkingArea
+    $form.Location=[Drawing.Point]::new([int]($workingArea.Left+[Math]::Max(0,($workingArea.Width-$form.Width)/2)),[int]($workingArea.Top+[Math]::Max(0,($workingArea.Height-$form.Height)/2)))
+    [void]$form.ShowDialog()
+}
+
+if ($Worker) {
+    if (-not $LogPath) { exit 2 }
+    exit (Invoke-WorkerTask)
+}
+
+# Wurde das Kit aus einem 32-Bit-Prozess gestartet (z. B. 32-Bit-Dateimanager), laufen DISM/SFC aus SysWOW64
+# auf einem 64-Bit-Windows nicht. Dann mit der 64-Bit-PowerShell (Sysnative) neu starten.
+if([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess){
+    $nativePowerShell=Join-Path $env:WINDIR 'Sysnative\WindowsPowerShell\v1.0\powershell.exe'
+    if(Test-Path -LiteralPath $nativePowerShell -PathType Leaf){
+        Start-Process -FilePath $nativePowerShell -ArgumentList (Join-ProcessArguments @('-NoLogo','-NoProfile','-ExecutionPolicy','Bypass','-STA','-WindowStyle','Hidden','-File',$PSCommandPath)) -WindowStyle Hidden | Out-Null
+        exit
+    }
+}
+
+$principal=[Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
+if(-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){
+    try{
+        $powershell=Join-Path $PSHOME 'powershell.exe'
+        $arguments=@('-NoLogo','-NoProfile','-ExecutionPolicy','Bypass','-STA','-File',$PSCommandPath)
+        Start-Process -FilePath $powershell -ArgumentList (Join-ProcessArguments $arguments) -Verb RunAs -WindowStyle Normal -ErrorAction Stop | Out-Null
+    }catch{
+        Add-Type -AssemblyName System.Windows.Forms
+        [Windows.Forms.MessageBox]::Show("Administratorrechte wurden nicht erteilt:`r`n$($_.Exception.Message)",'Start fehlgeschlagen','OK','Error')|Out-Null
+    }
+    exit
+}
+
+if(-not ('SskConsoleWindow' -as [type])){
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class SskConsoleWindow {
+    [DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+}
+'@
+}
+$consoleWindow=[SskConsoleWindow]::GetConsoleWindow()
+if($consoleWindow -ne [IntPtr]::Zero){[void][SskConsoleWindow]::ShowWindow($consoleWindow,0)}
+
+if (-not (Confirm-ToolkitIntegrity -Name 'System-Service-Kit')) { exit 1 }
+Show-Manager

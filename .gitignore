@@ -1,0 +1,25 @@
+# Kundendaten und Protokolle nie hochladen
+Berichte/
+Berichte-Logs/
+WinRE_Logs/
+WinLive_Sicherungspunkte/
+Datensicherung/
+*.log
+*.jsonl
+
+# Fremde Werkzeuge (siehe WERKZEUGE.md) – werden nicht mitverteilt
+WinLiveStick/BlueScreenView/
+CrystalDiskInfo/
+System-Service-Kit/Tools/*
+!System-Service-Kit/Tools/Datenumzug/
+
+# Eigener Briefkopf / Firmenangaben (bleiben lokal)
+WinLiveStick/Briefkopf.png
+WinLiveStick/Bericht-Kopf.txt
+System-Service-Kit/GUI-Assets/Briefkopf_neu.png
+
+# Windows-Abbilder
+sources/
+*.wim
+*.esd
+*.iso
