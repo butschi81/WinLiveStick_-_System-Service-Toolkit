@@ -9,6 +9,13 @@ Zwei deutschsprachige Werkzeuge für den PC-Service – entstanden aus dem Werks
 
 Beide erstellen am Ende einen **Abschlussbericht (HTML)** mit einer verständlichen Seite für den Kunden und einem Technikerteil.
 
+## Flyer
+
+![Flyer Seite 1: System-Service-Kit](docs/flyer/flyer-1.png)
+![Flyer Seite 2: WinLiveStick](docs/flyer/flyer-2.png)
+
+Flyer als PDF zum Drucken: [Flyer System-Service-Kit und WinLiveStick.pdf](Flyer%20System-Service-Kit%20und%20WinLiveStick.pdf)
+
 > **⚠ Beta – Nutzung auf eigene Gefahr.**
 > Die Werkzeuge ändern bei Reparaturen Registry, Startdateien und Windows-Komponenten und kopieren Benutzerdaten.
 > Vor jeder Reparatur die Daten sichern. Es gibt keine Gewährleistung und keine Haftung (siehe [LICENSE](LICENSE)).
