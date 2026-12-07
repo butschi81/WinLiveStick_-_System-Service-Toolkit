@@ -16,6 +16,7 @@ System-Service-Kit/Tools/*
 # Eigener Briefkopf / Firmenangaben (bleiben lokal)
 WinLiveStick/Briefkopf.png
 WinLiveStick/Bericht-Kopf.txt
+System-Service-Kit/Bericht-Kopf.txt
 System-Service-Kit/GUI-Assets/Briefkopf_neu.png
 
 # Windows-Abbilder
