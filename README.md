@@ -9,6 +9,19 @@ Zwei deutschsprachige Werkzeuge für den PC-Service – entstanden aus dem Werks
 
 Beide erstellen am Ende einen **Abschlussbericht (HTML)** mit einer verständlichen Seite für den Kunden und einem Technikerteil.
 
+## Wofür eignet sich das?
+
+- **Windows startet nicht mehr** (Bluescreen, Startreparatur-Schleife, Bootfehler) → Notfallstick mit Windows PE, Startproblem analysieren und Windows offline reparieren
+- **Daten retten** von einem PC, der nicht mehr hochfährt → Kundendaten, Outlook-PST und Benutzerprofile per USB-Stick auf ein anderes Laufwerk sichern
+- **Fehlerhaftes Windows-Update entfernen**, wenn der PC nach dem Update nicht mehr startet
+- **Bootloader und Startdateien reparieren** (UEFI/BIOS, EFI-Partition, BCD)
+- **Windows reparieren** mit CHKDSK, DISM und SFC, ohne die Befehle einzeln eintippen zu müssen
+- **Windows-PC warten und beschleunigen** → Systemdiagnose, Leistungsanalyse, Bereinigung, Treiber prüfen, Routine-Wartung
+- **Datenumzug** vom alten auf den neuen PC
+- **Kundenbericht** nach jeder Reparatur, verständlich für den Kunden und detailliert für den Techniker
+
+Gedacht für **PC-Werkstätten, IT-Service und Admins**, die Rechner vor Ort oder in der Werkstatt reparieren.
+
 ## Flyer
 
 ![Flyer Seite 1: System-Service-Kit](docs/flyer/flyer-1.png)
