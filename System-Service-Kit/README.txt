@@ -1,13 +1,13 @@
-﻿System-Service-Kit – Wartung im laufenden Windows (Online-Gegenstück zu WinLiveStick) (Version 1.37)
+﻿System-Service-Kit – Wartung im laufenden Windows (Online-Gegenstück zu WinLiveStick) (Version Beta 1.0)
 
 Start: Start-System-Service-Kit.bat (fordert Administratorrechte an).
 Läuft unter Windows 10 und Windows 11 (Windows PowerShell 5.x ist dort immer vorhanden), 64 Bit, 32 Bit und ARM64.
 
-Prüfsummen (ab 1.37): Beim Start vergleicht das Kit seine Skripte mit Pruefsummen.txt (SHA256, wird beim Abgleich der Sticks
+Prüfsummen: Beim Start vergleicht das Kit seine Skripte mit Pruefsummen.txt (SHA256, wird beim Abgleich der Sticks
 neu erzeugt). Weicht etwas ab (Datei geändert, fehlt oder ist hinzugekommen), erscheint eine Warnung; gestartet wird nur
 nach 'Ja'. Ohne Pruefsummen.txt keine Prüfung. Schützt vor unvollständigen/beschädigten Kopien, nicht vor Absicht.
 
-Bedienung (ab 1.22): Jede Aufgabe öffnet ihr eigenes Aufgabenfenster – links der Ablauf (Schritte mit Häkchen),
+Bedienung: Jede Aufgabe öffnet ihr eigenes Aufgabenfenster – links der Ablauf (Schritte mit Häkchen),
 rechts die Fragen als Seiten (Auswahl per Klick, Weiter/Zurück), danach läuft die Aufgabe im selben Fenster mit
 Live-Protokoll; am Ende stehen Ergebnis und empfohlene nächste Schritte dort. Keine Folge von Meldungsfenstern mehr.
 Während eine Aufgabe läuft, darf das Fenster ausgeblendet werden ("Ausblenden"); ein Klick auf die Statuszeile im
@@ -17,7 +17,7 @@ installieren', nach 'Update entfernen' -> 'Updates pausieren', nach Sicherung/Wi
 nach den Analysen die empfohlene Aufgabe (Windows reparieren, Bereinigung, Computerschutz...). Das nächste
 Aufgabenfenster öffnet sich an derselben Stelle.
 
-Routine-Wartung (grüner Knopf links oben, ab 1.23): Auswahl aus Systemdiagnose, Startanalyse (optional), Treiber prüfen,
+Routine-Wartung (grüner Knopf links oben): Auswahl aus Systemdiagnose, Startanalyse (optional), Treiber prüfen,
 Leistungsanalyse, Bereinigung und Laufwerke optimieren. Alle Fragen (auch die Bereinigungsauswahl) kommen vorab,
 danach laufen die Aufgaben ohne Rückfrage nacheinander (Analysen zuerst) im selben Fenster. Am Ende ein gemeinsames
 Ergebnis: Überblick je Aufgabe, zusammengeführte Empfehlungen (in diesem Durchgang Erledigtes entfällt), Ergebnis je
@@ -41,9 +41,9 @@ Menüpunkte
   Bloatware: vorinstallierte Werbe-Apps (Candy Crush, Booking.com …), Herstellerbeigaben (HP JumpStart, Dell Digital Delivery …) und Testversionen (CyberLink, ExpressVPN …) – auch Store-Apps – mit Empfehlung entfernen bzw. mit dem Kunden klären; Treiber-/Support-Werkzeuge des Herstellers bleiben.
   Intel Core 13./14. Gen (Desktop): Systemdiagnose und Startanalyse prüfen den Mikrocode gegen die bekannte Instabilität (Vmin Shift, mindestens 0x12F) und empfehlen sonst ein BIOS-Update. Zeigt eine betroffene CPU bereits WHEA-Fehler, Bluescreens oder Abstürze in mehreren Programmen, lautet die Empfehlung "Verdacht auf geschädigte CPU" (Belastungstest mit Fehlererkennung, ggf. Garantie).
   Hardwaretest (CPU/RAM) (Karte Tools & Konten): y-cruncher (läuft die gewählte Zeit und wird automatisch ausgewertet) bzw. Prime95 'Small FFTs' (Ergebnis wird abgefragt) – erkennt Rechenfehler instabiler/geschädigter CPUs; 'Arbeitsspeicher testen' startet die Windows-Speicherdiagnose (Test beim Neustart, Ergebnis zeigt danach die Systemdiagnose). Ergebnis im Sitzungsbericht. Programme in Tools\y-cruncher und Tools\Prime95. y-cruncher: gewerbliche Nutzung laut Lizenz nur nach Absprache mit dem Autor.
-  Systemdiagnose (ab 1.36) außerdem: Secure Boot und Microsoft-Zertifikate 2023 (die Zertifikate von 2011 laufen ab Juni 2026 ab; fehlen die neuen, gibt es keine Sicherheitsupdates für den Startvorgang mehr), Windows-Aktivierung und Herstellerschlüssel im BIOS (nur maskiert), bei Windows 10 die Windows-11-Tauglichkeit (TPM 2.0, UEFI/Secure Boot, Prozessor, RAM, Datenträger), bei Notebooks der Akkuzustand (Restkapazität, Ladezyklen; Akkubericht von Windows im Kundenordner) und das letzte Ergebnis der Windows-Speicherdiagnose.
-  Leistungsanalyse (ab 1.36): bei wenig freiem Speicher (unter 50 GB bzw. 25 %) werden die größten Ordner auf C: aufgelistet (Zeitlimit 90 s).
-  Sitzungsbericht (ab 1.36): Vorher-nachher-Vergleich (freier Speicher auf C:, Programme im Autostart), wenn sich etwas deutlich geändert hat.
+  Systemdiagnose außerdem: Secure Boot und Microsoft-Zertifikate 2023 (die Zertifikate von 2011 laufen ab Juni 2026 ab; fehlen die neuen, gibt es keine Sicherheitsupdates für den Startvorgang mehr), Windows-Aktivierung und Herstellerschlüssel im BIOS (nur maskiert), bei Windows 10 die Windows-11-Tauglichkeit (TPM 2.0, UEFI/Secure Boot, Prozessor, RAM, Datenträger), bei Notebooks der Akkuzustand (Restkapazität, Ladezyklen; Akkubericht von Windows im Kundenordner) und das letzte Ergebnis der Windows-Speicherdiagnose.
+  Leistungsanalyse: bei wenig freiem Speicher (unter 50 GB bzw. 25 %) werden die größten Ordner auf C: aufgelistet (Zeitlimit 90 s).
+  Sitzungsbericht: Vorher-nachher-Vergleich (freier Speicher auf C:, Programme im Autostart), wenn sich etwas deutlich geändert hat.
   Hauptfenster: in der Größe veränderbar, maximierbar und mit Windows-Snap-Layouts andockbar (Inhalt skaliert mit).
 - Startprobleme analysieren (nur lesend): Protokoll der Windows-Startreparatur (SrtTrail), ausstehende Update-Vorgänge,
   Update-Verlauf (CBS.log, installierte kumulative Updates), Bluescreens mit Klartextname, Ereignisse der letzten 14 Tage
@@ -79,7 +79,7 @@ Menüpunkte
   (Link 'Sicherungspunkt zurückspielen'). COMPONENTS/DRIVERS sind im laufenden Windows gesperrt.
 - Windows reparieren: scheitert DISM RestoreHealth, folgen StartComponentCleanup und ein zweiter Versuch.
 - Benutzerdaten sichern: vom laufenden Windows oder einer per USB angeschlossenen Kundenplatte auf ein anderes Laufwerk.
-  Optional (ab 1.36) auch die Treiber von Drittherstellern in den Unterordner _Treiber (für eine Neuinstallation auf demselben
+  Optional auch die Treiber von Drittherstellern in den Unterordner _Treiber (für eine Neuinstallation auf demselben
   Gerät; Installation: pnputil /add-driver *.inf /subdirs /install, siehe LIESMICH.txt im Ordner).
   Gesichert werden Desktop, Dokumente, Bilder, Musik, Videos, Downloads, verschobene Ordner (<Name>_Extern, nur einmal,
   auch wenn sie in einem anderen Benutzerordner liegen), selbst angelegte Ordner und lose Dateien im Benutzerverzeichnis
@@ -97,7 +97,7 @@ Menüpunkte
   Videos, Downloads, eigene Ordner, lokale Cloud-Dateien, Outlook-PST, auf Wunsch Browser-/Mailprofile) und die Liste der
   installierten Programme des alten PCs auf den Desktop gelegt. Eigenes Fenster mit Ablauf (Platte, Profil, Plan prüfen,
   Umzug); Protokolle im Kundenordner (Unterordner Datenumzug). Programm: Tools\Datenumzug (LIESMICH dort).
-- WLAN-Profile sichern / zurückspielen: Ablage im Kundenordner (ab 1.24) –
+- WLAN-Profile sichern / zurückspielen: Ablage im Kundenordner –
   Berichte-Logs\<Kunde>\<Datum Uhrzeit>\WLAN-Profile\<Computername>_<JJJJ-MM-TT_HH-mm>\*.xml (ohne festgelegten Kunden die
   alte Ablage <Laufwerk des Kits>\Datensicherung\WLAN-Profile). Sichern: netsh wlan export … key=clear
   (Kennwörter im Klartext!). Zurückspielen: Auswahl aus allen Sicherungen des aktuellen Kunden und der alten Ablage
@@ -133,4 +133,4 @@ Briefkopf_neu.png, menu-*.png, system-service-kit.exe.ico), Tools\ (siehe oben).
 
 BlueScreenView (Tools\BlueScreenView) von NirSoft (www.nirsoft.net), Freeware; wird unverändert mit allen Dateien weitergegeben.
 
-Oberfläche (ab 1.17): Menü in vier Karten (Analyse & Optimierung, Datensicherung, Systemreparatur, Tools & Konten) mit Kunden-/Sitzungskarte. Farbpunkte: blau = nur prüfen bzw. Programm starten, grün = bereinigen/optimieren, orange = ändert das System. Hintergrund mit Karten, Symbolen und Überschriften: GUI-Assets\Theme Service.png (2560x1720).
+Oberfläche: Menü in vier Karten (Analyse & Optimierung, Datensicherung, Systemreparatur, Tools & Konten) mit Kunden-/Sitzungskarte. Farbpunkte: blau = nur prüfen bzw. Programm starten, grün = bereinigen/optimieren, orange = ändert das System. Hintergrund mit Karten, Symbolen und Überschriften: GUI-Assets\Theme Service.png (2560x1720).

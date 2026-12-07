@@ -1,5 +1,5 @@
-﻿# Prüfsummen (SHA256) der Skripte von System-Service-Kit – erzeugt 07.12.2026 14:59
+﻿# Prüfsummen (SHA256) der Skripte von System-Service-Kit – erzeugt 07.12.2026 22:25
 # Nach eigenen Änderungen neu erzeugen oder diese Datei löschen (dann keine Prüfung beim Start).
 65092B878552186A81E47D80DF42241C548A5C573D7905A144511664024FFF59  Start-System-Service-Kit.bat
-EF57655CDF02ABBB43474E81FA4E5EE748FC8AD1BAFAEF59F0EA145CCB67FA56  System-Service-Kit.ps1
+E0DD062DF3AE14990F2C22650C98EDB75801B55B9DE726904108302B9B51E4D1  System-Service-Kit.ps1
 5F761D269E6B954B0D6386F5099EE404F722E93B94ADE682C6E959F43279A5BF  Tools\Datenumzug\Datenumzug.ps1

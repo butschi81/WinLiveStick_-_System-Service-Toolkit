@@ -1,6 +1,6 @@
-﻿WinLiveStick – PE-Anwendungspaket (Version 2.28)
+﻿WinLiveStick – PE-Anwendungspaket (Version Beta 1.0)
 
-Oberfläche (ab 2.28, wie im System-Service-Kit): Hauptfenster mit Karten 'Analyse & Sicherung', 'Wiederherstellung',
+Oberfläche (wie im System-Service-Kit): Hauptfenster mit Karten 'Analyse & Sicherung', 'Wiederherstellung',
   'Reparatur (offline)', 'Empfehlung' (Ergebnis der letzten Analyse mit Startknopf) und 'Kunde/Sitzung'. Jede Aufgabe läuft in
   EINEM Aufgabenfenster: links der Ablauf, rechts Vorbereitung, alle Rückfragen (Laufwerk, Update, Abbild, Bestätigungen),
   Live-Protokoll und Ergebnis mit Knöpfen 'Als Nächstes' (empfohlene Folgeaufgabe, Abschlussbericht). Erledigte Aufgaben
@@ -48,7 +48,7 @@ Menüpunkte:
   Hardwareausstattung (Gerät, Windows, CPU, Mainboard/BIOS, RAM, Grafikkarte(n) aus dem Kunden-Windows, Festplatten).
   Optional: Datei Bericht-Kopf.txt (Firmenname/Adresse) im Programmordner erscheint unter dem Briefkopf.
 
-Ablage (ab 2.11): Beim Start fragt das Toolkit den Kundennamen ab (Link "Kunde wechseln" in der Karte Kunde/Sitzung für das nächste Gerät).
+Ablage: Beim Start fragt das Toolkit den Kundennamen ab (Link "Kunde wechseln" in der Karte Kunde/Sitzung für das nächste Gerät).
   <Datenpartition>\Berichte-Logs\<Kunde>\<JJJJ-MM-TT_HH-MM Computername>\Abschlussbericht_<…>  und  \Logs_<…>
   Bekannte Kunden werden unter dem Eingabefeld vorgeschlagen (anklicken). Gibt es den Kunden schon: Übernehmen = neue Ablage im Kundenordner, Anderer Name = zurück zur Eingabe.
   Nach einem Neustart des PE wird der letzte Kunde (noch ohne Abschlussbericht) zum Weitermachen angeboten.

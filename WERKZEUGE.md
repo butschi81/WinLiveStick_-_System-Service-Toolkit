@@ -26,4 +26,4 @@ Für den WinLiveStick außerdem nötig (ebenfalls nicht enthalten):
 
 - **PhoenixPE / PEBakery** zum Bau des Windows-PE-Mediums – siehe [docs/PhoenixPE-Anleitung.md](docs/PhoenixPE-Anleitung.md).
 - **Windows-Abbild** (`sources\install.wim`) für die DISM-Reparatur – aus einer offiziellen Windows-ISO von Microsoft (optional;
-  seit 2.28 prüft das Toolkit zuerst, ob es überhaupt gebraucht wird).
+  inzwischen prüft das Toolkit zuerst, ob es überhaupt gebraucht wird).
