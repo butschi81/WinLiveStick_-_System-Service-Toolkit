@@ -1,7 +1,9 @@
-﻿System-Service-Kit – Wartung im laufenden Windows (Online-Gegenstück zu WinLiveStick) (Version 1.0 Beta)
+﻿System-Service-Kit – Wartung im laufenden Windows (Online-Gegenstück zu WinLiveStick) (Version 2.03 Beta)
 
 Versionszählung: Ab 08.12.2026 neu mit v1.0 (wie die öffentliche Ausgabe). Angaben wie 'ab 1.22' bzw. 'ab 2.28' in diesem
 Text beziehen sich auf die frühere interne Zählung (System-Service-Kit bis 1.37, WinLiveStick bis 2.28).
+Versionsschema ab 1.11: Fehlerbehebungen und kleine Änderungen +0.01 (1.11, 1.12 …), neue Aufgaben oder größere
+Änderungen = nächste Hauptversion (2.00, 3.00 …). Alle Änderungen stehen in Patchnotes.txt.
 
 Start: Start-System-Service-Kit.bat (fordert Administratorrechte an).
 Läuft unter Windows 10 und Windows 11 (Windows PowerShell 5.x ist dort immer vorhanden), 64 Bit, 32 Bit und ARM64.
@@ -58,6 +60,14 @@ Menüpunkte
   Windows Update sowie das passende Hersteller-Werkzeug (Lenovo Vantage, Dell SupportAssist, HP Support Assistant, MyASUS …).
 - Treiber installieren (Windows Update): zeigt die bei "Treiber prüfen" gefundenen Treiber-Updates zur Auswahl an und
   installiert die angehakten; vorher wird ein Wiederherstellungspunkt angelegt.
+- Programme aktualisieren (winget) (Karte Systemreparatur): sucht mit winget (Windows-Paketmanager / App-Installer) installierte
+  Programme mit neuerer Version, zeigt sie zur Auswahl (alte -> neue Version; neue Hauptversionen sind abgewählt, da evtl.
+  kostenpflichtig) und aktualisiert die angehakten still im Hintergrund; vorher Wiederherstellungspunkt. Fernwartungsprogramme
+  werden nicht angezeigt. Programme, die winget nicht kennt, erscheinen nicht. Fehlt winget: App-Installer im Microsoft Store.
+- "Empfohlene Schritte" (Knopf links unter der Routine-Wartung): Checkliste aller Empfehlungen der Analysen dieser Sitzung.
+  Ein Schritt wird automatisch abgehakt, sobald die zugehörige Kit-Aufgabe danach erfolgreich lief; Haken lassen sich auch von
+  Hand setzen (z. B. für Schritte ohne Kit-Aufgabe). Doppelklick bzw. 'Aufgabe starten' öffnet die passende Aufgabe. Das Fenster
+  bleibt offen und aktualisiert sich selbst; beim Kundenwechsel beginnt die Liste neu.
 - Links unten "Computerschutz / Wiederherstellungspunkt": prüft, ob der Computerschutz für C: aktiv ist; wenn nicht, Rückfrage
   zum Einschalten (Speicherbelegung max. 2 %), danach Rückfrage, ob ein Wiederherstellungspunkt "RECOVERY" angelegt werden soll.
 - Links unten "Systemwiederherstellung (Windows)": startet die Windows-Systemwiederherstellung (rstrui), sofern Punkte vorhanden sind.
@@ -124,8 +134,22 @@ Hinweise
   nach einer Neuinstallation meist nicht lesbar – vorher per Browser-Sync oder Export sichern.
 - Ablage: Beim Start Kundenname (Link "Kunde: … (Kunde wechseln)"). Mit Stick: <Stick>\Berichte-Logs\<Kunde>\<JJJJ-MM-TT_HH-MM
   Computername>\Abschlussbericht_<…> und \Logs_<…> (wie WinLiveStick), ohne Stick unter Dokumente\System-Service-Kit\Berichte-Logs.
-  Vorhandener Kunde: Ja = übernehmen (neue Ablage im Kundenordner), Nein = anderen Namen eingeben.
-- Sitzungsbericht: Seite 1 für den Kunden (verständliche Befunde, Arbeiten, Empfehlung), ab neuer A4-Seite Technikerteil
+  Kundenauswahl (ab 1.1, wie beim WinLiveStick): Name eingeben oder bekannten Kunden aus der Liste wählen (neuester zuerst,
+  Doppelklick übernimmt). Getippter Name eines vorhandenen Kunden: Ja = übernehmen, Nein = anderen Namen eingeben.
+- Berichte (ab 1.1, Knopf 'Berichte'): Einzelbericht = diese Sitzung (Kundenseite + Technikerteil, im Sitzungsordner).
+  Abschlussbericht = ein Bericht für den Kunden: alle Sitzungen chronologisch (Service-Stick und Service-Kit), nur Kundenteil,
+  Datei Berichte-Logs\<Kunde>\Abschlussbericht_<Kunde>_<Datum der ersten Sitzung>.html – gleicher Fall wird fortgeschrieben.
+  Umfang: aktueller Fall (keine Pause über 14 Tage) oder alle Sitzungen. Grundlage: Kit-Aufgaben.jsonl / Stick-Aufgaben.jsonl je Sitzung.
+- Netzwerk prüfen und zurücksetzen (ab 2.00, Karte Analyse): prüft Adapter, Router, DNS, Verbindungsaufbau und HTTPS-Abruf
+  mehrerer Webseiten, Pfad-MTU, Proxy/PAC, hosts-Datei, Winsock-Einträge, Filtertreiber (auch Reste alter Virenscanner),
+  Adapter-Filter, VPN, Firewall, TCP-Autotuning, IPv6, Uhrzeit und PCIe-Hardwarefehler (WHEA 17) am Netzwerkadapter. Option 'Prüfen und Probleme beheben': DNS-Cache, MTU,
+  Proxy, hosts, Winsock, Adapter-Filter, TCP-Autotuning, Adapter-Neustart, TCP/IP (gewählte Teile; vorher Wiederherstellungs-
+  punkt), danach Kontrolle. Befunde, Behebung und Empfehlungen stehen im Bericht.
+- Sitzungsstand wird laufend gespeichert (Kit-Sitzung.json im Sitzungsordner): erledigte Aufgaben, empfohlene Schritte samt Haken.
+  Wurde das Kit nicht regulär beendet (z. B. AdwCleaner schließt beim Bereinigen alle Programme, Neustart) oder fehlt noch
+  der Bericht, fragt das Kit beim nächsten Start auf demselben PC (innerhalb von 48 Stunden): 'Sitzung fortsetzen?'.
+  Eine beim Beenden noch laufende Aufgabe wird als abgebrochen geführt (ihr Protokoll bleibt erhalten).
+- Einzelbericht: Seite 1 für den Kunden (verständliche Befunde, Arbeiten, Empfehlung), ab neuer A4-Seite Technikerteil
   (alle Ergebnisse, Protokollnamen, Schritt-für-Schritt-Plan).
 - Optional: Datei Bericht-Kopf.txt (Firmenname, Adresse …) im Programmordner erscheint oben im Sitzungsbericht.
 - Kleine Bildschirme: Das Hauptfenster passt sich an und wird scrollbar.

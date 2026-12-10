@@ -1,0 +1,35 @@
+﻿WinLiveStick – Patchnotes
+=========================
+Versionsschema: Fehlerbehebungen/kleine Änderungen +0.01 (1.11, 1.12 …), neue Aufgaben/größere Änderungen = nächste
+Hauptversion (2.00, 3.00 …). Neueste Version oben.
+
+v1.13 (10.12.2026)
+------------------
+Neu / geändert
+- Kundenberichte (Einzel- und Abschlussbericht): Abschnitt 'Hauptursache' mit bekanntem Problemtreiber (z. B. PxHlpa64.sys)
+  und Stand (behoben / noch nicht behoben).
+- Abschlussbericht: überholte Befunde/Empfehlungen späterer Prüfungen entfallen; Zusatzsoftware nach dem Stand der letzten
+  Prüfung, zwischenzeitlich entfernte Programme als Befund.
+v1.12 (10.12.2026)
+------------------
+Fehlerbehebungen
+- Kundendaten sichern: Kundenname mit Komma (z. B. 'Nachname, Vorname') brach die Sicherung ab ('unzulässige Zeichen'). Jetzt
+  werden nur in Ordnernamen verbotene Zeichen ersetzt.
+- Bericht/Abschlussbericht: Sicherung, die vor dem Kopieren endete, steht als 'Keine Sicherung angelegt' statt 'Nicht erfolgreich'.
+- Abschlussbericht (Kundenbericht): kein Hinweis mehr auf die Einzelberichte im Kundenordner.
+v1.11 (09.12.2026)
+------------------
+Neu / geändert
+- 'Bericht erstellen' fragt: Einzelbericht (diese Sitzung) oder Abschlussbericht (alle Sitzungen des Kunden chronologisch,
+  Service-Stick + Service-Kit, nur Kundenteil; gleicher Fall wird fortgeschrieben). Ablage immer im Kundenordner.
+- Empfehlung der letzten Analyse wird zusätzlich auf der Datenpartition gespeichert und nach einem PE-Neustart beim
+  Fortsetzen der Sitzung wiederhergestellt (Empfehlungskarte, 'Als Nächstes'-Knöpfe).
+- 'Problemtreiber deaktivieren' schreibt einen verständlichen Kundenbefund und eine konkrete Empfehlung
+  (z. B. alte Brenn-/Bildbearbeitungssoftware bei PxHlpa64.sys).
+
+Fehlerbehebungen
+- Offline-Reparatur: Einbinden des Windows-Abbilds scheiterte mit DISM 0xC1420134, wenn die Stick-Datenpartition ein
+  Wechseldatenträger ist. Der Einbindeordner liegt dann auf dem Windows-Laufwerk des Kunden.
+- Bericht: Startbefund nicht mehr doppelt/widersprüchlich ('lief zuletzt am …' statt zusätzlich 'startet seit dem …').
+- Bericht: CHKDSK 'Fehler behoben' erscheint als Kundenbefund.
+- Bericht: DISM-Empfehlung nicht mehr doppelt; auf der Kundenseite ohne Fachbefehle (Original im Technikerteil).

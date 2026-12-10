@@ -1,7 +1,9 @@
-﻿WinLiveStick – PE-Anwendungspaket (Version 1.0 Beta)
+﻿WinLiveStick – PE-Anwendungspaket (Version 1.13 Beta)
 
 Versionszählung: Ab 08.12.2026 neu mit v1.0 (wie die öffentliche Ausgabe). Angaben wie 'ab 1.22' bzw. 'ab 2.28' in diesem
 Text beziehen sich auf die frühere interne Zählung (System-Service-Kit bis 1.37, WinLiveStick bis 2.28).
+Versionsschema ab 1.11: Fehlerbehebungen und kleine Änderungen +0.01 (1.11, 1.12 …), neue Aufgaben oder größere
+Änderungen = nächste Hauptversion (2.00, 3.00 …). Alle Änderungen stehen in Patchnotes.txt.
 
 Oberfläche (ab 2.28, wie im System-Service-Kit): Hauptfenster mit Karten 'Analyse & Sicherung', 'Wiederherstellung',
   'Reparatur (offline)', 'Empfehlung' (Ergebnis der letzten Analyse mit Startknopf) und 'Kunde/Sitzung'. Jede Aufgabe läuft in
@@ -39,6 +41,9 @@ Menüpunkte:
 - Offline-Windows reparieren: SMART-Prüfung des Datenträgers, CHKDSK (optional), DISM ScanHealth (prüft den Komponentenspeicher ohne Abbild),
   nur bei Schaden DISM RestoreHealth mit passender install.wim (Rückfrage: mit Abbild = empfohlen / ohne Abbild = vermutlich nicht alles reparierbar), SFC, Bootdateien (optional).
   Fehlt ein passendes Abbild (andere Sprache/Edition), kann ohne Abbild weitergemacht werden (DISM nur lokal, SFC, Startdateien).
+- Problemtreiber deaktivieren (Karte Reparatur): bietet bekannte Problemtreiber an (z. B. PxHlpa64.sys unter 3.1.17, verhindert mit
+  VBS den Start) oder einen Treiber per Dateiname und benennt ihn um (Endung.WinLiveStick-aus). Windows-eigene Treiber (Hersteller
+  Microsoft) werden abgelehnt. Dieselbe Aufgabe zeigt deaktivierte Treiber an und benennt sie auf Wunsch zurück.
 - Vor JEDER Änderung (Update-Entfernung, Bootreparatur, Offline-Reparatur): Prüfung des Computerschutzes (Wiederherstellungspunkte
   ein/aus, vorhandene Punkte) und Offline-Sicherungspunkt der Registry (SYSTEM, SOFTWARE, COMPONENTS, DRIVERS, SAM, SECURITY,
   DEFAULT + pending.xml) im Kundenordner (Berichte-Logs\<Kunde>\<Datum Uhrzeit Computer>\Sicherungspunkte; ohne Kunde <Datenpartition>\WinLive_Sicherungspunkte). Ein echter Windows-Wiederherstellungspunkt ist nur im
@@ -49,6 +54,9 @@ Menüpunkte:
 - Abschlussbericht erstellen: druckfertiger Kundenbericht (HTML) aller Aufgaben der Sitzung in <Datenpartition>\Berichte.
   Berichtskopf wie im System-Service-Kit: Briefkopf (Briefkopf.png), Kunde/Datum/Computername und kompakte System- und
   Hardwareausstattung (Gerät, Windows, CPU, Mainboard/BIOS, RAM, Grafikkarte(n) aus dem Kunden-Windows, Festplatten).
+  Ab 1.1 'Bericht erstellen' mit Auswahl: Einzelbericht (diese Sitzung, mit Technikerteil) oder Abschlussbericht (alle Sitzungen
+  des Kunden von Service-Stick und Service-Kit chronologisch, nur Kundenteil; Berichte-Logs\<Kunde>\Abschlussbericht_<Kunde>_<Datum>.html,
+  gleicher Fall wird fortgeschrieben). Jede Aufgabe wird dafür auch in <Sitzungsordner>\Stick-Aufgaben.jsonl gespeichert.
   Optional: Datei Bericht-Kopf.txt (Firmenname/Adresse) im Programmordner erscheint unter dem Briefkopf.
 
 Ablage (ab 2.11): Beim Start fragt das Toolkit den Kundennamen ab (Link "Kunde wechseln" in der Karte Kunde/Sitzung für das nächste Gerät).

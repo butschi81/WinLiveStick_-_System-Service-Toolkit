@@ -13,13 +13,13 @@ $script:ProgressLogPath=$ProgressLogPath
 $script:QuestionDir=$QuestionDir
 $script:GuiPid=$GuiPid
 $script:QuestionCounter=0
-$script:ToolkitVersion='1.0 Beta'
+$script:ToolkitVersion='1.13 Beta'
 $script:SelectedWimRevision=''
 $script:RobocopyFailures=$null
 # Sitzungsdaten fuer den Abschlussbericht: im RAM (X:), gelten fuer den ganzen PE-Start (auch nach Neustart des Toolkits).
 $script:SessionDir=Join-Path ([IO.Path]::GetTempPath()) 'WinLiveSession'
 $script:SessionFile=Join-Path $script:SessionDir 'aufgaben.jsonl'
-$script:TaskTitles=@{Diagnose='Startproblem analysieren';Backup='Kundendaten sichern';RemoveUpdate='Kumulatives Update entfernen';BootRepair='Bootreparatur (Startdateien)';OfflineRepair='Offline-Windows reparieren';RestorePoint='Sicherungspunkt zurückspielen';SystemRestore='Systemwiederherstellung (Windows)'}
+$script:TaskTitles=@{Diagnose='Startproblem analysieren';Backup='Kundendaten sichern';RemoveUpdate='Kumulatives Update entfernen';BootRepair='Bootreparatur (Startdateien)';OfflineRepair='Offline-Windows reparieren';RestorePoint='Sicherungspunkt zurückspielen';SystemRestore='Systemwiederherstellung (Windows)';DisableDriver='Problemtreiber deaktivieren'}
 $script:ReportDetails=New-Object 'System.Collections.Generic.List[object]'
 # Für den zweiteiligen Bericht: Kundenbefunde (verständlich), Technikzeilen, Schritt-für-Schritt-Plan.
 $script:ReportPlain=New-Object 'System.Collections.Generic.List[string]'
@@ -221,6 +221,8 @@ function Save-SessionRecord {
         # Zusaetzlich auf der Datenpartition ablegen: nach einem Neustart (z. B. nach der Update-Entfernung) ist X: leer.
         $persist=Get-PersistentSessionFile -Create
         if($persist){[IO.File]::AppendAllText($persist,$json,[Text.UTF8Encoding]::new($false))}
+        # Und im Kundenordner: das System-Service-Kit übernimmt die Stick-Aufgaben in seinen Bericht (ein gemeinsamer Bericht, 09.12.2026).
+        if($visit -and $visit.VisitDir){try{[IO.File]::AppendAllText((Join-Path $visit.VisitDir 'Stick-Aufgaben.jsonl'),$json,[Text.UTF8Encoding]::new($false))}catch{}}
     }catch{}
 }
 
@@ -283,7 +285,7 @@ function Move-PersistentSessionToArchive {
     try{
         $dir=Get-PersistentSessionDir;if(-not $dir -or -not (Test-Path -LiteralPath $dir)){return}
         $archive=Join-Path $dir 'Erledigt';$stamp=Get-Date -Format 'yyyyMMdd_HHmmss'
-        $names=@('aufgaben.jsonl');if($Visit){$names+='kunde.json'}
+        $names=@('aufgaben.jsonl');if($Visit){$names+='kunde.json';$names+='empfehlung.json'}
         foreach($n in $names){
             $f=Join-Path $dir $n;if(-not (Test-Path -LiteralPath $f -PathType Leaf)){continue}
             if(-not (Test-Path -LiteralPath $archive)){New-Item -ItemType Directory -Path $archive -Force | Out-Null}
@@ -371,6 +373,8 @@ function Resume-PersistentSession {
     try{
         if(-not (Test-Path -LiteralPath $script:SessionDir)){New-Item -ItemType Directory -Path $script:SessionDir -Force | Out-Null}
         if(@($Offer.Lines).Count){[IO.File]::WriteAllLines($script:SessionFile,[string[]]@($Offer.Lines),[Text.UTF8Encoding]::new($false))}
+        # Empfehlung der letzten Analyse (Karte "Empfehlung", Folge-Knöpfe) wiederherstellen.
+        $pRec=Join-Path (Split-Path -Parent $Offer.VisitFile) 'empfehlung.json';if(Test-Path -LiteralPath $pRec -PathType Leaf){Copy-Item -LiteralPath $pRec -Destination (Join-Path $script:SessionDir 'empfehlung.json') -Force}
         if($Offer.Visit){Copy-Item -LiteralPath $Offer.VisitFile -Destination (Join-Path $script:SessionDir 'kunde.json') -Force;$script:ReportCustomer=$Offer.Visit.Customer;return $true}
     }catch{}
     return $false
@@ -800,6 +804,7 @@ function ConvertTo-CustomerFinding {
     if($t -match 'Secure-Boot-Zertifikate'){return 'Die Sicherheitszertifikate für den Windows-Start (Secure Boot) sind veraltet. Das verhindert den Start nicht, neue Sicherheitsupdates für den Startvorgang kommen so aber nicht an.'}
     if($t -match 'geschädigte CPU'){return 'Die Abstürze passen zu einem bekannten, vom Hersteller bestätigten Schaden dieser Intel-Prozessorserie. Ob der Prozessor bereits geschädigt ist, klärt ein Belastungstest.'}
     if($t -match 'Intel-Prozessor 13'){return 'Der Prozessor gehört zu einer Intel-Serie mit bekanntem, vom Hersteller bestätigtem Stabilitätsfehler. Ein BIOS-Update schützt ihn vor Schäden.'}
+    if($t -match 'bekanntes Startproblem' -and $r -match 'Windows lief zuletzt noch'){return 'Auf dem PC ist ein veralteter Treiber eines älteren Brenn- bzw. Bildbearbeitungsprogramms, der mit den aktuellen Windows-Updates den Start verhindern kann (von Microsoft bestätigter Fehler).'}
     if($t -match 'bekanntes Startproblem'){return 'Ein veralteter Treiber eines älteren Brenn- bzw. Bildbearbeitungsprogramms verhindert mit den aktuellen Windows-Updates den Start (von Microsoft bestätigter Fehler).'}
     if($r -match 'drohenden Ausfall'){return 'Die Festplatte meldet einen drohenden Ausfall. Ihre Daten sind gefährdet.'}
     if($r -match 'SMART: Vorsicht|Auffälligkeiten'){return 'Die Festplatte zeigt erste Verschleißerscheinungen.'}
@@ -828,6 +833,7 @@ function ConvertTo-CustomerRepair {
         'BootRepair'    {return 'Neuerstellung der Windows-Startdateien'}
         'Backup'        {return 'Sofortige Sicherung Ihrer Daten'}
         'SystemRestore' {return 'Zurücksetzen von Windows auf einen früheren, funktionierenden Stand (Ihre persönlichen Dateien bleiben erhalten)'}
+        'DisableDriver' {return 'Deaktivieren des veralteten Treibers; das zugehörige Programm aktualisieren oder deinstallieren'}
     }
     $t=[string]$Rec.Title
     if($t -match '^Alternative|^Kein Startproblem'){return ''}
@@ -852,6 +858,7 @@ function Get-TaskSteps {
         'RemoveUpdate'  {return @('Vorher „Kundendaten sichern“.','WinLiveStick: „Kumulatives Update entfernen“ – Sicherungspunkt wird angelegt, offene Update-Vorgänge werden geprüft.','Vorgeschlagenes Paket mit der Install Time abgleichen, ENTFERNEN eingeben.','PC normal von der Festplatte starten, nicht ausschalten.','Startet Windows: System-Service-Kit „Windows Update pausieren“, dann „Windows reparieren“.')}
         'BootRepair'    {return @('WinLiveStick: „Bootreparatur (Startdateien)“ – Sicherungspunkt wird angelegt.','Angezeigte Systempartition und Modus (UEFI/BIOS) prüfen und bestätigen.','PC normal starten und prüfen.')}
         'OfflineRepair' {return @('Vorher „Kundendaten sichern“.','WinLiveStick: „Offline-Windows reparieren“ – Sicherungspunkt; bietet ggf. das Zurücknehmen offener Update-Vorgänge an (danach neu starten).','CHKDSK nur bei gutem SMART-Zustand.','DISM und SFC laufen lassen (30–60 Minuten, nicht abbrechen).','Bootdateien nur neu erstellen, wenn Windows weiterhin nicht startet.','PC normal starten; startet Windows: System-Service-Kit „Windows reparieren“ (DISM online).')}
+        'DisableDriver' {return @('WinLiveStick: „Problemtreiber deaktivieren“ (Karte Reparatur) – den angebotenen Treiber wählen; er wird umbenannt (Endung .WinLiveStick-aus), dieselbe Aufgabe macht das auch rückgängig.','PC normal neu starten – Windows sollte wieder starten (der fehlende Treiber wird nur im Ereignisprotokoll vermerkt).','Im laufenden Windows das zugehörige Programm deinstallieren oder aktualisieren (bei PxHlpa64.sys: Roxio/Sonic/Corel-Brennsoftware bzw. alte Photoshop Elements, Treiber ab 3.1.17).','Danach System-Service-Kit „Treiber prüfen“ bzw. „Programme aktualisieren“.')}
         'RestorePoint'  {return @('WinLiveStick: „Sicherungspunkt zurückspielen“ (Karte Wiederherstellung), passenden Punkt wählen, ZURUECKSPIELEN eingeben.','PC normal starten und prüfen.')}
         'SystemRestore' {return @('Vorher „Kundendaten sichern“.','WinLiveStick: „Systemwiederherstellung (Windows)“ (Karte Wiederherstellung) – Sicherungspunkt wird angelegt, die Windows-Systemwiederherstellung startet offline.','„Anderen Wiederherstellungspunkt auswählen“, Punkt VOR dem letzten erfolgreichen Start wählen (Datum steht im Fenster), optional „Nach betroffenen Programmen suchen“.','„Fertig stellen“ und abwarten (15–30 Minuten), nicht abbrechen; Ergebnis im Toolkit bestätigen.','PC normal starten; startet Windows: System-Service-Kit „Windows Update pausieren“, dann „Windows reparieren“.','Scheitert sie: älteren Punkt wählen, über WinRE des Kunden-PCs versuchen oder Virenschutz im abgesicherten Modus deinstallieren.')}
     }
@@ -867,7 +874,7 @@ function Get-ManualSteps {
     if($Title -match 'Secure-Boot-Zertifikate'){return @('Erst das Startproblem lösen; danach im laufenden Windows Windows Update vollständig ausführen und zweimal neu starten (Microsoft verteilt die Zertifikate schrittweise).','Kontrolle mit dem System-Service-Kit: „Windows-Systemdiagnose“ (Zeile Secure Boot) bzw. Registry SecureBoot\Servicing\UEFICA2023Status = Updated.','Von Hand anstoßen laut Microsoft-Anleitung (Wert dort prüfen): AvailableUpdates = 0x5944 unter HKLM\SYSTEM\CurrentControlSet\Control\SecureBoot, Aufgabe \Microsoft\Windows\PI\Secure-Boot-Update starten, zweimal neu starten. BitLocker-Wiederherstellungsschlüssel bereithalten.','Lehnt die Firmware das Update ab: BIOS des Herstellers aktualisieren.')}
     if($Title -match 'geschädigte CPU'){return @('Gerät/Mainboard ermitteln (Berichtskopf), BIOS mit Intel-Mikrocode 0x12F (oder neuer) einspielen, danach „Intel Default Settings“, XMP testweise aus.','Arbeitsspeicher ausschließen: MemTest86 (mindestens 1 Durchlauf).','Startet Windows: Belastungstest mit Fehlererkennung 30–60 min (y-cruncher, zusätzlich Prime95 Small FFTs; HeavyLoad genügt nicht). Startet es nicht: zuerst Windows reparieren bzw. die CPU in einem Testsystem prüfen.','Rechenfehler, neue WHEA-Ereignisse oder weitere Abstürze -> CPU geschädigt: Garantie über Händler bzw. Intel (um 2 Jahre verlängert; Kaufbeleg und CPU-Seriennummer bereithalten).')}
     if($Title -match 'Intel-Prozessor 13'){return @('Mainboard/Gerät ermitteln (Berichtskopf), aktuelles BIOS beim Hersteller laden – in den Versionshinweisen nach Intel-Mikrocode 0x12F (bzw. 0x3A) suchen.','BIOS aktualisieren (Netzteil/Akku angeschlossen, nicht unterbrechen), danach im BIOS „Intel Default Settings“ bzw. das Standardprofil wählen, nicht übertakten.','Kontrolle in Windows: System-Service-Kit „Windows-Systemdiagnose“ zeigt den Mikrocode.','Bleiben Abstürze/WHEA-Fehler danach bestehen: CPU kann bereits geschädigt sein -> Garantie über Händler/Intel (um 2 Jahre verlängert).')}
-    if($Title -match 'bekanntes Startproblem'){return @('Im PE eine Eingabeaufforderung öffnen und den Treiber umbenennen: ren <Windows-Laufwerk>:\Windows\System32\drivers\PxHlpa64.sys PxHlpa64.sys.old (Laufwerk siehe Analyse; BitLocker: vorher entsperren).','PC normal neu starten – Windows sollte wieder starten (der fehlende Treiber wird nur im Ereignisprotokoll vermerkt).','Im laufenden Windows das zugehörige Programm (Roxio/Sonic/Corel-Brennsoftware, alte Photoshop Elements) deinstallieren oder auf eine Version mit PxHlpa64.sys ab 3.1.17 aktualisieren.','Danach System-Service-Kit „Startprobleme analysieren“ bzw. „Treiber prüfen“: kein Treiber unter 3.1.17 mehr vorhanden.')}
+    if($Title -match 'bekanntes Startproblem'){return @('WinLiveStick: „Problemtreiber deaktivieren“ (Karte Reparatur) – benennt den Treiber um (rückgängig machbar über dieselbe Aufgabe). Von Hand: ren <Windows-Laufwerk>:\Windows\System32\drivers\PxHlpa64.sys PxHlpa64.sys.old (BitLocker: vorher entsperren).','PC normal neu starten – Windows sollte wieder starten (der fehlende Treiber wird nur im Ereignisprotokoll vermerkt).','Im laufenden Windows das zugehörige Programm (Roxio/Sonic/Corel-Brennsoftware, alte Photoshop Elements) deinstallieren oder auf eine Version mit PxHlpa64.sys ab 3.1.17 aktualisieren.','Danach System-Service-Kit „Startprobleme analysieren“ bzw. „Treiber prüfen“: kein Treiber unter 3.1.17 mehr vorhanden.')}
     if($Title -match 'BIOS'){return @('BIOS/UEFI öffnen: SATA-/NVMe-Modus (AHCI/RAID/Intel VMD) prüfen – wurde er geändert oder ein BIOS-Update eingespielt?','Datenträger im BIOS sichtbar? Sonst Kabel/Steckplatz bzw. Datenträger prüfen.','Danach „Bootreparatur“ bzw. „Offline-Windows reparieren“.')}
     if($Title -match 'als Absturzursache'){return @('Treiberdatei und Zuordnung im Befund ablesen (Details: BlueScreenView im Programmordner).','Windows abgesichert starten (WinRE > Problembehandlung > Starteinstellungen > 4).','Grafik: DDU; Virenschutz: Entfernungstool des Herstellers; sonst Geräte-Manager > Treiber zurücksetzen bzw. Gerät inkl. Treiber deinstallieren.','Normal starten; danach System-Service-Kit „Treiber prüfen“.')}
     if($Title -match 'Kürzlich installierte Treiber'){return @('Windows abgesichert starten.','Geräte-Manager: betroffenes Gerät > Treiber > „Vorheriger Treiber“ bzw. Gerät inkl. Treiber deinstallieren.','Alternativ „Systemwiederherstellung (Windows)“ auf einen Punkt vor der Installation.','Normal starten; danach System-Service-Kit „Treiber prüfen“.')}
@@ -960,13 +967,322 @@ function Get-ReportHardwareInfo {
                 $loaded=$true
                 $current=[int](Get-ItemProperty -LiteralPath "HKLM:\$hive\Select" -ErrorAction Stop).Current;$cs='ControlSet{0:D3}' -f $current
                 try{$info.Computer=[string](Get-ItemProperty -LiteralPath "HKLM:\$hive\$cs\Control\ComputerName\ComputerName" -ErrorAction Stop).ComputerName}catch{}
-                $gpus=@(Get-ChildItem -LiteralPath "HKLM:\$hive\$cs\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}" -ErrorAction SilentlyContinue | Where-Object {$_.PSChildName -match '^\d{4}$'} | ForEach-Object {[string](Get-ItemProperty -LiteralPath $_.PSPath -ErrorAction SilentlyContinue).DriverDesc} | Where-Object {$_ -and $_ -notmatch '(?i)Basic Display|Standard-VGA|Remote Display|Mirage|Parsec|Virtual Display|Indirect Display'} | Select-Object -Unique)
+                $gpus=@(Get-ChildItem -LiteralPath "HKLM:\$hive\$cs\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}" -ErrorAction SilentlyContinue | Where-Object {$_.PSChildName -match '^\d{4}$'} | ForEach-Object {[string](Get-ItemProperty -LiteralPath $_.PSPath -ErrorAction SilentlyContinue).DriverDesc} | Where-Object {$_ -and $_ -notmatch '(?i)Basic Display|Standard-VGA|Remote Display|Mirage|Parsec|Virtual Display|Indirect Display|Virtual Monitor|TeamViewer|AnyDesk|RustDesk|Splashtop|Chrome Remote'} | Select-Object -Unique)
                 if($gpus.Count){$info.Graphics=$gpus -join "`n"}
             }
         }catch{}
         finally{if($loaded){[gc]::Collect();[gc]::WaitForPendingFinalizers();& (Get-WindowsExe 'reg.exe') unload "HKLM\$hive" 2>&1 | Out-Null}}
     }
     return [pscustomobject]$info
+}
+
+# ===================== Abschlussbericht – GLEICHER Block in WinLiveStick.ps1 und System-Service-Kit.ps1 (bei Änderungen beide anpassen) =====================
+# Jede Sitzung (Sitzungsordner Berichte-Logs\<Kunde>\<Datum_Uhrzeit Computer>) hat ihren Einzelbericht und speichert ihre Aufgaben:
+#   Stick-Aufgaben.jsonl (WinLiveStick, Rohformat; ältere Stick-Termine: Berichte-Logs\_Sitzung\…aufgaben.jsonl)
+#   Kit-Aufgaben.jsonl   (System-Service-Kit, bereits kundentauglich aufbereitet)
+# Der Abschlussbericht fasst die Sitzungen eines Falls chronologisch zusammen (ein Bericht für den Kunden):
+#   Berichte-Logs\<Kunde>\Abschlussbericht_<Kunde>_<Datum der ersten Sitzung>.html – gleicher Fall = dieselbe Datei wird fortgeschrieben.
+
+function ConvertTo-FinalHtml { param([AllowNull()][object]$Text) if ($null -eq $Text) { return '' }; return [Net.WebUtility]::HtmlEncode([string]$Text) }
+
+function ConvertFrom-FinalDate {
+    param([AllowNull()][object]$Value)
+    if ($Value -is [datetime]) { return $Value }
+    $d = [datetime]::MinValue
+    if ([datetime]::TryParseExact([string]$Value, 'yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$d)) { return $d }
+    return $null
+}
+
+function ConvertFrom-StickTaskRecord {
+    # Stick-Rohdatensatz -> einheitlicher Datensatz (Kundensätze wie im Einzelbericht des Sticks).
+    param($Raw)
+    $start = ConvertFrom-FinalDate $Raw.Start; if (-not $start) { return $null }
+    $details = @($Raw.Details | Where-Object { $_ -and $_.Name })
+    $status = [string]$Raw.Status
+    if ($status -eq 'Erfolgreich' -and @($details | Where-Object { [string]$_.Value -cmatch '^Hinweis' }).Count) { $status = 'Hinweis' }
+    $plain = New-Object 'System.Collections.Generic.List[string]'; $warnings = New-Object 'System.Collections.Generic.List[string]'; $abo = @()
+    foreach ($p in @($Raw.Plain)) { if ($p) { [void]$plain.Add([string]$p) } }
+    foreach ($d in $details) {
+        $v = [string]$d.Value
+        switch ([string]$d.Name) {
+            'Festplattenzustand (SMART)' { if ($v -match '^Schlecht') { [void]$plain.Add('Die Festplatte meldet einen drohenden Ausfall. Ihre Daten sind gefährdet.') } elseif ($v -match '^Vorsicht') { [void]$plain.Add('Die Festplatte zeigt erste Verschleißerscheinungen.') } }
+            'Befund beim Start' { if ($v -match 'lief Windows ohne Neustart bis (\d{2}\.\d{2}\.\d{4})') { [void]$plain.Add(('Windows lief zuletzt am {0} und startet seitdem nicht mehr normal.' -f $Matches[1])) } elseif ($v -match 'letzter erfolgreicher Start:\s*(\d{2}\.\d{2}\.\d{4})') { [void]$plain.Add(('Windows startet seit dem {0} nicht mehr normal.' -f $Matches[1])) } }
+            'Ermittelte Fehlerursache' { if ($v -match 'kumulatives Windows-Update') { [void]$plain.Add('Ein fehlerhaftes Windows-Update verhindert den normalen Start.') } }
+            'Bluescreens' { if ($v -match '^(\d+)\s' -and [int]$Matches[1] -gt 1) { [void]$plain.Add('Windows ist mehrfach mit einem Bluescreen abgestürzt.') } else { [void]$plain.Add('Windows ist mit einem Bluescreen abgestürzt.') } }
+            'Unvollständiger Update-Vorgang' { [void]$plain.Add('Ein Windows-Update wurde nicht vollständig installiert.') }
+            'Vollständigkeit' { if ($v -match '^Achtung') { [void]$plain.Add('Einige Dateien konnten nicht gesichert werden (Liste liegt vor).') } }
+            'Dateisystemprüfung (CHKDSK)' { if ($v -match '^Behoben') { [void]$plain.Add('Auf der Festplatte wurden Fehler im Dateisystem gefunden und behoben (häufige Ursache: PC ausgeschaltet, ohne Windows herunterzufahren).') } }
+            'Treiber deaktiviert' { if ($v -match '(?i)PxHlpa64') { [void]$plain.Add('Ein veralteter Treiber einer älteren Brenn- bzw. Bildbearbeitungssoftware hat den Start von Windows verhindert (von Microsoft bestätigter Fehler). Der Treiber wurde abgeschaltet.') } }
+            'Zusatzsoftware' { foreach ($part in ($v -split ';\s*')) { if ($part) { $abo += ('HINWEIS Zusatzsoftware: ' + $part) } } }
+            'Abo-Software' { foreach ($part in ($v -split ';\s*')) { if ($part) { $abo += ('HINWEIS Zusatzsoftware: ' + $part) } } }
+            'Empfehlung' { if ($v) { [void]$warnings.Add($v) } }
+        }
+    }
+    $notes = @(); if ($abo.Count) { $notes = @(Get-SubscriptionCustomerNotes ($abo -join "`r`n")) }
+    $plan = @(foreach ($p in @($Raw.Plan)) { if ($p -and $p.Title) { [pscustomobject]@{ TaskId = [string]$p.TaskId; Title = [string]$p.Title; Reason = [string]$p.Reason; Plain = [string]$p.Plain; Steps = @($p.Steps | Where-Object { $_ }) } } })
+    return [pscustomobject]@{
+        Source = 'Stick'; TaskId = [string]$Raw.TaskId; Title = $(if ($Raw.TaskId -eq 'Diagnose') { 'Fehleranalyse (Startproblem)' } else { [string]$Raw.Title })
+        Status = $status; Message = [string]$Raw.Message; Start = $start; End = (ConvertFrom-FinalDate $Raw.End); Version = [string]$Raw.Version
+        Plain = $plain.ToArray(); Notes = $notes; Warnings = $warnings.ToArray(); Details = $details; Tech = @($Raw.Tech | Where-Object { $_ }); Plan = $plan; LogName = ''
+    }
+}
+
+function ConvertFrom-KitTaskJson {
+    param($Raw)
+    $start = ConvertFrom-FinalDate $Raw.Start; if (-not $start) { return $null }
+    $plan = @(foreach ($p in @($Raw.Plan)) { if ($p -and $p.Title) { [pscustomobject]@{ TaskId = ''; Title = [string]$p.Title; Reason = ''; Plain = ''; Steps = @($p.Steps | Where-Object { $_ }) } } })
+    return [pscustomobject]@{
+        Source = 'Kit'; TaskId = [string]$Raw.TaskId; Title = [string]$Raw.Title; Status = [string]$Raw.Status; Message = [string]$Raw.Message
+        Start = $start; End = (ConvertFrom-FinalDate $Raw.End); Version = [string]$Raw.Version
+        Plain = @($Raw.Plain | Where-Object { $_ }); Notes = @($Raw.Notes | Where-Object { $_ }); Warnings = @($Raw.Repairs | Where-Object { $_ })
+        Details = @($Raw.Details | Where-Object { $_ -and $_.Name }); Tech = @($Raw.Tech | Where-Object { $_ }); Plan = $plan; LogName = [string]$Raw.LogName
+    }
+}
+
+function Get-FinalSessions {
+    # Alle Sitzungen eines Kundenordners mit ihren Aufgaben, älteste zuerst.
+    param([string]$CustomerDir)
+    $list = New-Object 'System.Collections.Generic.List[object]'
+    if (-not $CustomerDir -or -not (Test-Path -LiteralPath $CustomerDir -PathType Container)) { return @() }
+    $base = Split-Path -Parent $CustomerDir; $customerFolder = Split-Path -Leaf $CustomerDir
+    $legacy = $null   # ältere Stick-Sitzungen ohne Stick-Aufgaben.jsonl: Zeilen aus _Sitzung (einmal gelesen)
+    foreach ($dir in @(Get-ChildItem -LiteralPath $CustomerDir -Directory -ErrorAction SilentlyContinue)) {
+        if ($dir.Name -notmatch '^(\d{4}-\d{2}-\d{2}_\d{2}-\d{2})(?:-\d{2})?\s*(.*)$') { continue }
+        $started = [datetime]::ParseExact($Matches[1], 'yyyy-MM-dd_HH-mm', [Globalization.CultureInfo]::InvariantCulture); $device = $Matches[2].Trim()
+        $records = New-Object 'System.Collections.Generic.List[object]'; $seen = @{}
+        $sources = New-Object 'System.Collections.Generic.List[object]'
+        $stickFile = Join-Path $dir.FullName 'Stick-Aufgaben.jsonl'
+        if (Test-Path -LiteralPath $stickFile -PathType Leaf) { foreach ($l in [IO.File]::ReadAllLines($stickFile, [Text.Encoding]::UTF8)) { [void]$sources.Add(@('Stick', $l)) } }
+        elseif (@(Get-ChildItem -LiteralPath $dir.FullName -Directory -Filter 'Logs_*' -ErrorAction SilentlyContinue).Count) {
+            if ($null -eq $legacy) {
+                $legacy = New-Object 'System.Collections.Generic.List[string]'; $session = Join-Path $base '_Sitzung'
+                $files = @(); if (Test-Path -LiteralPath (Join-Path $session 'aufgaben.jsonl') -PathType Leaf) { $files += (Join-Path $session 'aufgaben.jsonl') }
+                $files += @(Get-ChildItem -LiteralPath (Join-Path $session 'Erledigt') -Filter '*aufgaben.jsonl' -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+                foreach ($f in $files) { try { foreach ($l in [IO.File]::ReadAllLines($f, [Text.Encoding]::UTF8)) { [void]$legacy.Add($l) } } catch {} }
+            }
+            $needle = '\' + $customerFolder + '\' + $dir.Name + '\'
+            foreach ($l in $legacy) { if ($l.IndexOf($needle.Replace('\', '\\'), [StringComparison]::OrdinalIgnoreCase) -ge 0) { [void]$sources.Add(@('Stick', $l)) } }
+        }
+        $kitFile = Join-Path $dir.FullName 'Kit-Aufgaben.jsonl'
+        if (Test-Path -LiteralPath $kitFile -PathType Leaf) { foreach ($l in [IO.File]::ReadAllLines($kitFile, [Text.Encoding]::UTF8)) { [void]$sources.Add(@('Kit', $l)) } }
+        foreach ($src in $sources) {
+            $line = [string]$src[1]; if (-not $line.Trim()) { continue }
+            try { $raw = $line | ConvertFrom-Json } catch { continue }
+            $key = '{0}|{1}|{2}' -f $src[0], $raw.Title, $raw.Start; if ($seen.ContainsKey($key)) { continue }; $seen[$key] = $true
+            $rec = if ($src[0] -eq 'Stick') { ConvertFrom-StickTaskRecord $raw } else { ConvertFrom-KitTaskJson $raw }
+            if ($rec) { [void]$records.Add($rec) }
+        }
+        if (-not $records.Count) { continue }
+        $sorted = @($records.ToArray() | Sort-Object Start)
+        $hasStick = @($sorted | Where-Object { $_.Source -eq 'Stick' }).Count -gt 0; $hasKit = @($sorted | Where-Object { $_.Source -eq 'Kit' }).Count -gt 0
+        $label = if ($hasStick -and $hasKit) { 'Service-Stick + System-Service-Kit' } elseif ($hasKit) { 'System-Service-Kit (im laufenden Windows)' } else { 'Service-Stick (ohne Windows-Start)' }
+        [void]$list.Add([pscustomobject]@{ Name = $dir.Name; Dir = $dir.FullName; Started = $started; Device = $device; Label = $label; Records = $sorted })
+    }
+    return @($list.ToArray() | Sort-Object Started)
+}
+
+function Get-FinalCaseSessions {
+    # Aktueller Fall: neueste Sitzung und davor alle, solange zwischen zwei Sitzungen höchstens 14 Tage liegen.
+    param([object[]]$Sessions)
+    $s = @($Sessions | Sort-Object Started); if (-not $s.Count) { return @() }
+    $i = $s.Count - 1
+    while ($i -gt 0) {
+        $prevEnd = @($s[$i - 1].Records)[-1].Start
+        if (($s[$i].Started - $prevEnd).TotalDays -gt 14) { break }
+        $i--
+    }
+    return @($s[$i..($s.Count - 1)])
+}
+
+function Get-FinalReportPath {
+    param([string]$CustomerDir, [string]$Customer, [object[]]$Sessions)
+    $safe = (($Customer -replace '[^\p{L}\p{N}.-]+', '_').Trim('_', '.')); if (-not $safe) { $safe = 'Kunde' }
+    $first = @($Sessions | Sort-Object Started)[0].Started
+    return (Join-Path $CustomerDir ('Abschlussbericht_{0}_{1:yyyy-MM-dd}.html' -f $safe, $first))
+}
+
+function Get-FinalMainCause {
+    # Hauptursache (bekannter Problemtreiber, z. B. PxHlpa64.sys) und ihr aktueller Stand für die Kundenberichte (ein).
+    # Records: Datensätze in zeitlicher Reihenfolge (Source Stick/Kit, Details Name/Value, Tech-Zeilen). Rückgabe $null oder File/Cause/State/Fixed.
+    param([object[]]$Records)
+    $known = @($script:KnownProblemDrivers | ForEach-Object { [string]$_.File })
+    $file = $null; $state = $null; $byStick = $false; $kitAfter = $false
+    foreach ($r in @($Records)) {
+        if (-not $r) { continue }
+        $isKit = [string]$r.Source -eq 'Kit'
+        foreach ($d in @($r.Details)) {
+            if (-not $d) { continue }; $v = [string]$d.Value
+            if ([string]$d.Name -eq 'Bekannter Problemtreiber' -and $v -match '^(\S+\.sys)') { $file = $Matches[1]; $state = 'vorhanden'; $byStick = $true; $kitAfter = $false }
+            elseif ([string]$d.Name -eq 'Treiber deaktiviert' -and $v -match '^(\S+\.sys)' -and ($known -contains $Matches[1] -or $file -eq $Matches[1])) { $file = $Matches[1]; $state = 'abgeschaltet'; $byStick = $true; $kitAfter = $false }
+        }
+        $tech = @($r.Tech | ForEach-Object { [string]$_ })
+        foreach ($t in $tech) {
+            if ($t -match '^HINWEIS Problemtreiber: .*?([^\\\s]+\.sys) Version') { $file = $Matches[1]; $state = 'vorhanden' }
+            elseif ($t -match '^Problemtreiber (\S+\.sys): abgeschaltet') { $file = $Matches[1]; $state = 'abgeschaltet' }
+            elseif ($t -match '^Problemtreiber (\S+\.sys): Datei entfernt') { $file = $Matches[1]; $state = 'entfernt' }
+        }
+        # Spätere Prüfung findet den Treiber gar nicht mehr (auch nicht umbenannt) -> vollständig entfernt.
+        if ($isKit -and $file -and $state -eq 'abgeschaltet' -and @($tech | Where-Object { $_ -match '^Bekannte Problemtreiber .*keine gefunden' }).Count -and -not @($tech | Where-Object { $_ -match '^Problemtreiber \S+: abgeschaltet' }).Count) { $state = 'entfernt' }
+        if ($isKit -and $file) { $kitAfter = $true }
+    }
+    if (-not $file) { return $null }
+    $verb = if ($byStick) { 'hat den Start von Windows verhindert' } else { 'kann den Start von Windows verhindern' }
+    $cause = if ($file -match '(?i)^PxHlpa64') { "Der Treiber PxHlpa64.sys einer älteren Brenn- bzw. Bildbearbeitungssoftware (z. B. Roxio, Sonic, Corel oder ältere Photoshop Elements) verträgt sich nicht mit den aktuellen Windows-Updates und $verb (von Microsoft bestätigter Fehler)." } else { "Der Treiber $file ist als Ursache für Startprobleme bekannt und $verb." }
+    $text = switch ($state) {
+        'entfernt' { 'Behoben: Der Treiber wurde vollständig entfernt.' }
+        'abgeschaltet' { if ($kitAfter) { 'Behoben: Der Treiber wurde abgeschaltet – Windows startet wieder normal.' } else { 'Behoben: Der Treiber wurde abgeschaltet.' } }
+        default { 'Noch nicht behoben: Der Treiber ist weiterhin vorhanden und kann den Start von Windows jederzeit wieder verhindern.' }
+    }
+    return [pscustomobject]@{ File = $file; Cause = $cause; State = $text; Fixed = ($state -ne 'vorhanden') }
+}
+
+function ConvertTo-FinalMainCauseHtml {
+    param($Main)
+    if (-not $Main) { return '' }
+    $color = if ($Main.Fixed) { '#0a7a2f' } else { '#b00020' }
+    return ('<h2>Hauptursache</h2><p style="margin:1mm 0">{0}</p><p style="margin:1mm 0;font-weight:600;color:{1}">{2}</p>' -f (ConvertTo-FinalHtml $Main.Cause), $color, (ConvertTo-FinalHtml $Main.State))
+}
+
+function New-FinalReportHtml {    # Nur der Kundenteil: alle Sitzungen chronologisch in einem Bericht (Technikerteil steht in den Einzelberichten).
+    param([string]$Customer, [object[]]$Sessions, $Hardware, [string]$ComputerName, [string]$LogoBase64, [string[]]$HeaderLines, [string]$MadeWith, [string]$Remark)
+    $h = { param($v) ConvertTo-FinalHtml $v }
+    $hw = { param($v) (ConvertTo-FinalHtml $v) -replace "`r?`n", '<br>' }
+    $sessions = @($Sessions | Sort-Object Started)
+    $all = @($sessions | ForEach-Object { $_.Records } | Sort-Object Start)
+    $now = Get-Date
+    $lastKit = @($all | Where-Object { $_.Source -eq 'Kit' } | ForEach-Object { $_.Start } | Sort-Object) | Select-Object -Last 1
+    # Startet Windows inzwischen wieder (spätere Arbeiten im laufenden Windows), gelten Startbefunde/-empfehlungen als Vergangenheit.
+    $runsLater = { param($r) ($r.Source -eq 'Stick' -and $lastKit -and $lastKit -gt $r.Start) }
+    # Überholte Ergebnisse (ein): Lief dieselbe Kit-Prüfung später erneut (abgeschlossen), gelten nur deren Befunde und
+    # Empfehlungen; Sätze über Erledigtes (wurde/behoben/repariert/entfernt/abgeschaltet) bleiben. Zusatzsoftware: Stand der letzten Prüfung,
+    # zwischenzeitlich entfernte Programme als Befund.
+    $swTitles = @('Windows-Systemdiagnose', 'Leistungsanalyse', 'Fehleranalyse (Startproblem)')
+    $finished = { param($r) [string]$r.Status -in 'Erfolgreich', 'Hinweis' }
+    $supersededBy = { param($r, [switch]$Software) @($all | Where-Object { $_.Start -gt $r.Start -and (& $finished $_) -and $(if ($Software) { $swTitles -contains [string]$_.Title } else { $_.Source -eq 'Kit' -and [string]$_.Title -eq [string]$r.Title }) }).Count -gt 0 }
+    $historic = '(?i)\b(wurden?|behoben|repariert|entfernt|abgeschaltet)\b'
+    $swOf = { param($r) $names = @(); foreach ($t in @($r.Tech)) { if ([string]$t -match '^HINWEIS (?:Zusatzsoftware|Abo-Software): (.+?)\s*(\[[^\]]*\])?\s*$') { $names += $Matches[1].Trim() } }; foreach ($d in @($r.Details)) { if ($d -and [string]$d.Name -in 'Zusatzsoftware', 'Abo-Software') { foreach ($part in ([string]$d.Value -split ';\s*')) { if ($part -match '^(.+?)\s*(\[[^\]]*\])?\s*$' -and $Matches[1].Trim()) { $names += $Matches[1].Trim() } } } }; $names | Select-Object -Unique }
+    $swChecks = @($all | Where-Object { $swTitles -contains [string]$_.Title -and (& $finished $_) })
+    $swRemoved = @()
+    if ($swChecks.Count -gt 1) { $nowSw = @(& $swOf $swChecks[-1]); $before = @($swChecks[0..($swChecks.Count - 2)] | ForEach-Object { & $swOf $_ } | Select-Object -Unique); $swRemoved = @($before | Where-Object { $nowSw -notcontains $_ }) }
+    # ---- Befunde
+    $plain = New-Object 'System.Collections.Generic.List[string]'
+    $add = { param($t) if (-not $t) { return }; $k = $t.TrimEnd('.'); if (@($plain | Where-Object { $_.StartsWith($k) -or $t.StartsWith($_.TrimEnd('.')) }).Count) { return }; [void]$plain.Add($t) }
+    $hasLastRun = @($all | ForEach-Object { $_.Plain } | Where-Object { [string]$_ -match '^Windows lief zuletzt am' }).Count -gt 0
+    foreach ($r in $all) {
+        foreach ($p in @($r.Plain)) {
+            $p = [string]$p
+            if ($hasLastRun -and $p -match '^Windows startet seit dem') { continue }
+            if ($p -like 'Folgende Zusatzsoftware wurde entfernt*') { continue }
+            if ($r.Source -eq 'Kit' -and $p -notmatch $historic -and (& $supersededBy $r)) { continue }            if (& $runsLater $r) { $p = $p -replace 'und startet seitdem nicht mehr normal', 'und startete danach nicht mehr normal' -replace '^Windows startet seit dem (\S+) nicht mehr normal', 'Windows startete ab dem $1 nicht mehr normal' -replace 'verhindert den normalen Start', 'verhinderte den normalen Start' }
+            & $add $p
+        }
+    }
+    if ($swRemoved.Count) { & $add ('Folgende Zusatzsoftware wurde entfernt: {0}.' -f ($swRemoved -join ', ')) }
+    if ($plain.Contains('Beschädigte Windows-Systemdateien wurden gefunden und repariert.')) { [void]$plain.Remove('Einige Windows-Systemdateien sind beschädigt.') }
+    # Treiber später abgeschaltet: nur den Satz mit dem Ergebnis zeigen.
+    if (@($plain | Where-Object { $_ -match 'Treiber wurde abgeschaltet' }).Count) { foreach ($p in @($plain | Where-Object { $_ -match '^Ein veralteter Treiber' -and $_ -notmatch 'abgeschaltet' })) { [void]$plain.Remove($p) } }
+    $notes = New-Object 'System.Collections.Generic.List[string]'
+    # Gleicher Hinweis mit unterschiedlicher Programmliste (Stick + Kit): den mit der längsten Liste behalten.
+    $noteByKey = [ordered]@{}
+    foreach ($r in $all) { if ($swTitles -contains [string]$r.Title -and (& $supersededBy $r -Software)) { continue }; foreach ($n in @($r.Notes)) { if (-not $n) { continue }; $n = [string]$n; $key = $n -replace '\([^)]*\)', '()'; if (-not $noteByKey.Contains($key) -or $n.Length -gt ([string]$noteByKey[$key]).Length) { $noteByKey[$key] = $n } } }
+    foreach ($n in $noteByKey.Values) { [void]$notes.Add([string]$n) }
+    # ---- Empfehlungen (erledigte bzw. überholte weglassen, Technikbefehle kundentauglich)
+    $recs = New-Object 'System.Collections.Generic.List[string]'
+    $lastDiag = @($all | Where-Object { $_.Source -eq 'Stick' -and $_.TaskId -eq 'Diagnose' }) | Select-Object -Last 1
+    if ($lastDiag -and -not (& $runsLater $lastDiag)) {
+        $done = @($all | Where-Object { $_.Status -eq 'Erfolgreich' -and $_.TaskId -and $_.Start -ge $lastDiag.Start } | ForEach-Object { $_.TaskId })
+        foreach ($p in @($lastDiag.Plan | Select-Object -First 2)) { if ($p.Plain -and -not ($p.TaskId -and $done -contains $p.TaskId) -and -not $recs.Contains($p.Plain)) { [void]$recs.Add($p.Plain) } }
+    }
+    foreach ($r in $all) {
+        if ($r.Source -eq 'Kit' -and (& $supersededBy $r)) { continue }
+        foreach ($w in @($r.Warnings)) {            $w = [string]$w; if (-not $w) { continue }
+            if (& $runsLater $r) {
+                # Windows lief danach wieder: "PC normal starten" ist erledigt.
+                if ($w -match '^PC normal starten' -and $w -notmatch 'Programm') { continue }
+                if ($w -match '^PC normal starten; danach das zugehörige Programm') {
+                    # Spätere Kit-Prüfung findet den Problemtreiber gar nicht mehr (Datei gelöscht, nicht nur umbenannt) -> erledigt (ein).
+                    $drvCheck = @($all | Where-Object { $_.Source -eq 'Kit' -and $_.Start -gt $r.Start -and @($_.Tech | Where-Object { [string]$_ -match '^Bekannte Problemtreiber .*keine gefunden' }).Count }) | Select-Object -Last 1
+                    if ($drvCheck -and -not @($drvCheck.Tech | Where-Object { [string]$_ -match '^Problemtreiber \S+: abgeschaltet' }).Count) { continue }
+                    $w = if (@($all | ForEach-Object { $_.Details } | Where-Object { [string]$_.Name -eq 'Treiber deaktiviert' -and [string]$_.Value -match '(?i)PxHlpa64' }).Count) { 'Ältere Brennsoftware (z. B. Roxio, Sonic, Corel) bzw. Photoshop Elements aktualisieren oder deinstallieren, falls nicht benötigt. Der abgeschaltete Treiber wird für Windows nicht gebraucht.' } else { 'Das Programm, zu dem der abgeschaltete Treiber gehört, aktualisieren oder deinstallieren.' }
+                }
+            }
+            # Komponentenspeicher später im laufenden Windows erfolgreich repariert -> Empfehlung erledigt.
+            if ($w -match 'Komponentenspeicher' -and @($all | Where-Object { $_.Source -eq 'Kit' -and $_.Start -gt $r.Start -and $_.Status -eq 'Erfolgreich' -and $_.Title -match '(?i)DISM|Komponentenspeicher|Windows reparieren|Systemdateien' }).Count) { continue }
+            if ($w -match 'Komponentenspeicher' -and $w -match 'DISM') { $w = 'Im Windows-Komponentenspeicher (Reserve für Updates) sind ältere Dateien beschädigt. Start und Betrieb von Windows sind dadurch nicht beeinträchtigt; die Bereinigung erfolgt im laufenden Windows mit Internetverbindung.' }
+            if (-not $recs.Contains($w)) { [void]$recs.Add($w) }
+        }
+    }
+
+    $b = [Text.StringBuilder]::new()
+    [void]$b.AppendLine('<!doctype html><html lang="de"><head><meta charset="utf-8"><title>Abschlussbericht</title><style>')
+    [void]$b.AppendLine('@page{size:A4;margin:16mm} body{font-family:"Segoe UI",Arial,sans-serif;font-size:10.5pt;color:#172333;max-width:180mm;margin:auto} h1{font-size:17pt;margin:0 0 2mm 0;color:#0047ab} h2{font-size:12pt;color:#0047ab;margin:4mm 0 1.5mm 0;border-bottom:1px solid #9bb3d6;padding-bottom:1mm} h3{font-size:11pt;margin:4mm 0 1mm 0;color:#0047ab}')
+    [void]$b.AppendLine('table{border-collapse:collapse;width:100%} td{padding:1.2mm 2mm;vertical-align:top;border-bottom:1px solid #e3e8ef;text-align:left} .meta td{border:none;padding:0.5mm 2mm} td.n{width:40mm;color:#555} .letterhead{display:block;width:140mm;max-width:100%;height:auto;margin:0 0 3mm}')
+    [void]$b.AppendLine('table.hw{font-size:9.5pt;line-height:1.3} table.hw th,table.hw td{padding:0.9mm 1.8mm;border:1px solid #ccd5df;text-align:left;vertical-align:top} table.hw th{background:#edf3fa;width:24mm;white-space:nowrap}')
+    [void]$b.AppendLine('ul.kunde{margin:1mm 0 0 5mm;padding:0} ul.kunde li{margin:1mm 0;font-size:11pt} .ok{color:#0a7a2f;font-weight:600} .warn{color:#a15c00;font-weight:600} .err{color:#b00020;font-weight:600} .zeit{color:#666;font-size:9pt;font-weight:normal} tr.sitzung td{background:#edf3fa;font-weight:600;color:#0047ab;font-size:9.5pt}')
+    [void]$b.AppendLine('.fuss{margin-top:5mm;font-size:8.5pt;color:#777} .tech{page-break-before:always;break-before:page} ul.mono{font-family:Consolas,monospace;font-size:8.3pt;color:#333;margin:1.5mm 0 0 5mm;padding:0} table.det td{font-size:9.5pt} ol.plan>li{margin:2mm 0} .grund{color:#444;font-size:9.5pt} @media print{.noprint{display:none}}')
+    [void]$b.AppendLine('</style></head><body><p class="noprint" style="background:#fff7d6;padding:2mm 3mm;border:1px solid #e0c96a">Zum Drucken: Strg+P (A4).</p>')
+    if ($LogoBase64) { [void]$b.AppendLine(('<img class="letterhead" alt="Briefkopf" src="data:image/png;base64,{0}">' -f $LogoBase64)) }
+    $head = @($HeaderLines | Where-Object { $_ -and $_.Trim() }); if ($head.Count) { [void]$b.AppendLine(('<p style="font-size:9.5pt;color:#444">{0}</p>' -f (($head | ForEach-Object { & $h $_ }) -join '<br>'))) }
+    # ==================== Seite 1: Kunde ====================
+    [void]$b.AppendLine('<h1>Abschlussbericht Computer-Service</h1><table class="meta">')
+    [void]$b.AppendLine(('<tr><td class="n">Kunde / Auftrag</td><td><b>{0}</b></td></tr>' -f (& $h $Customer)))
+    $first = $all[0].Start; $lastEnd = @($all | ForEach-Object { if ($_.End) { $_.End } else { $_.Start } } | Sort-Object) | Select-Object -Last 1
+    $period = if ($first.Date -eq $lastEnd.Date) { '{0:dd.MM.yyyy}, {0:HH:mm} – {1:HH:mm} Uhr' -f $first, $lastEnd } else { '{0:dd.MM.yyyy HH:mm} – {1:dd.MM.yyyy HH:mm} Uhr' -f $first, $lastEnd }
+    [void]$b.AppendLine(('<tr><td class="n">Bearbeitung</td><td>{0} · {1} Sitzung(en)</td></tr>' -f $period, $sessions.Count))
+    [void]$b.AppendLine(('<tr><td class="n">Bericht erstellt</td><td>{0:dd.MM.yyyy}</td></tr>' -f $now))
+    if ($ComputerName) { [void]$b.AppendLine(('<tr><td class="n">Computer</td><td>{0}</td></tr>' -f (& $h $ComputerName))) }
+    [void]$b.AppendLine('</table>')
+    if ($Hardware) {
+        [void]$b.AppendLine('<h2>System- und Hardwareausstattung</h2><table class="hw"><tbody>')
+        foreach ($pair in @(@('Gerät', $Hardware.Device, 'Windows', $Hardware.Windows), @('CPU', $Hardware.CPU, 'Mainboard', $Hardware.Mainboard), @('RAM', $Hardware.RAM, 'Grafikkarte(n)', $Hardware.Graphics))) { [void]$b.AppendLine(('<tr><th>{0}</th><td>{1}</td><th>{2}</th><td>{3}</td></tr>' -f (& $hw $pair[0]), (& $hw $pair[1]), (& $hw $pair[2]), (& $hw $pair[3]))) }
+        [void]$b.AppendLine(('<tr><th>Festplatte(n)</th><td colspan="3">{0}</td></tr></tbody></table>' -f (& $hw $Hardware.Drives)))
+    }
+    $main = Get-FinalMainCause -Records $all
+    if ($main) { foreach ($p in @($plain | Where-Object { $_ -match '^Ein veralteter Treiber' })) { [void]$plain.Remove($p) }; [void]$b.AppendLine((ConvertTo-FinalMainCauseHtml $main)) }
+    [void]$b.AppendLine('<h2>Was wir festgestellt haben</h2>')
+    if ($plain.Count) { [void]$b.AppendLine('<ul class="kunde">'); foreach ($p in $plain) { [void]$b.AppendLine(('<li>{0}</li>' -f (& $h $p))) }; [void]$b.AppendLine('</ul>') }
+    else { [void]$b.AppendLine('<p>Es wurden keine eindeutigen Fehler festgestellt.</p>') }
+    [void]$b.AppendLine('<h2>Was wir gemacht haben</h2><table>')
+    foreach ($s in $sessions) {
+        [void]$b.AppendLine(('<tr class="sitzung"><td colspan="2">{0:dd.MM.yyyy HH:mm} Uhr – {1}</td></tr>' -f $s.Started, (& $h $s.Label)))
+        foreach ($r in @($s.Records)) {
+            $cls = 'ok'; $text = 'Erfolgreich abgeschlossen'
+            switch ([string]$r.Status) { 'Hinweis' { $cls = 'warn'; $text = 'Abgeschlossen mit Hinweis' } 'Abgebrochen' { $cls = 'warn'; $text = 'Abgebrochen – keine Änderungen' } 'Fehler' { $cls = 'err'; $text = 'Nicht erfolgreich' } 'Erfolgreich' {} default { $text = [string]$r.Status } }
+            # Sicherung, die vor dem Kopieren endete (Abbruch, ungültige Eingabe, kein Ziel): keine Fehlermeldung für den Kunden (ein).
+            if ([string]$r.TaskId -match '^(Backup|backup_data)$' -and [string]$r.Status -in 'Fehler', 'Abgebrochen' -and -not @($r.Tech | Where-Object { $_ }).Count -and -not @($r.Details | Where-Object { $_ }).Count) { $cls = 'neutral'; $text = 'Keine Sicherung angelegt' }
+            [void]$b.AppendLine(('<tr><td>{0} <span class="zeit">({1:HH:mm} Uhr)</span></td><td class="{2}">{3}</td></tr>' -f (& $h $r.Title), $r.Start, $cls, (& $h $text)))
+        }
+    }
+    [void]$b.AppendLine('</table>')
+    if ($recs.Count) { [void]$b.AppendLine('<h2>Unsere Empfehlung</h2><ul class="kunde">'); foreach ($r in ($recs | Select-Object -First 6)) { [void]$b.AppendLine(('<li>{0}</li>' -f (& $h $r))) }; [void]$b.AppendLine('</ul>') }
+    if ($notes.Count) { [void]$b.AppendLine('<h2>Weitere Hinweise (nicht kritisch)</h2><ul class="kunde">'); foreach ($n in $notes) { [void]$b.AppendLine(('<li>{0}</li>' -f (& $h $n))) }; [void]$b.AppendLine('</ul>') }
+    if ($Remark) { [void]$b.AppendLine(('<h2>Bemerkung</h2><p>{0}</p>' -f ((& $h $Remark) -replace "`r?`n", '<br>'))) }
+    # Nur Kundenteil (Abschluss der Reparatur); Technikdetails stehen in den Einzelberichten der Sitzungen (bewusst kein Hinweis darauf im Kundenbericht).
+    [void]$b.AppendLine(('<p class="fuss">{0} · erstellt {1:dd.MM.yyyy HH:mm}</p></body></html>' -f (& $h $MadeWith), $now))
+    return $b.ToString()
+}
+
+function Complete-StickOpenSession {
+    # Nach einem Abschlussbericht: offene Stick-Sitzung (Berichte-Logs\_Sitzung) dieses Kunden ablegen, damit der Stick sie nicht erneut anbietet.
+    param([string]$CustomerDir)
+    try {
+        $base = Split-Path -Parent $CustomerDir; $session = Join-Path $base '_Sitzung'; $kunde = Join-Path $session 'kunde.json'
+        if (-not (Test-Path -LiteralPath $kunde -PathType Leaf)) { return }
+        $v = [IO.File]::ReadAllText($kunde, [Text.Encoding]::UTF8) | ConvertFrom-Json
+        $folder = Split-Path -Leaf (Split-Path -Parent ([string]$v.VisitRel))
+        if ($folder -ine (Split-Path -Leaf $CustomerDir)) { return }
+        $archive = Join-Path $session 'Erledigt'; New-Item -ItemType Directory -Path $archive -Force | Out-Null
+        $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
+        foreach ($n in 'aufgaben.jsonl', 'kunde.json') { $f = Join-Path $session $n; if (Test-Path -LiteralPath $f -PathType Leaf) { Move-Item -LiteralPath $f -Destination (Join-Path $archive ('{0}_abschlussbericht_{1}' -f $stamp, $n)) -Force } }
+    } catch {}
+}
+# ===================== Ende Abschlussbericht-Block =====================
+
+function ConvertTo-CustomerWarning {
+    # Technische Empfehlungen (DISM-Befehle) auf Seite 1 kundentauglich; der Technikerteil zeigt den Originaltext.
+    param([string]$Text)
+    if($Text -match 'Komponentenspeicher' -and $Text -match 'DISM'){return 'Im Windows-Komponentenspeicher (Reserve für Updates) sind ältere Dateien beschädigt. Start und Betrieb von Windows sind dadurch nicht beeinträchtigt; wir bereinigen das im laufenden Windows mit Internetverbindung.'}
+    return $Text
 }
 
 function New-SessionReport {
@@ -986,7 +1302,7 @@ function New-SessionReport {
     if(Test-Path -LiteralPath $headFile -PathType Leaf){$head=((Get-Content -LiteralPath $headFile -Encoding UTF8 | ForEach-Object {& $h $_}) -join '<br>')}
     $sb=New-Object Text.StringBuilder
     [void]$sb.Append(@'
-<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><title>Abschlussbericht</title>
+<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><title>Einzelbericht</title>
 <style>
  @page{size:A4;margin:16mm}
  body{font-family:"Segoe UI",Arial,sans-serif;font-size:10.5pt;color:#1a1a1a;max-width:180mm;margin:auto}
@@ -1007,7 +1323,7 @@ function New-SessionReport {
     $logo=Join-Path $script:ToolkitRoot 'Briefkopf.png'
     if(Test-Path -LiteralPath $logo -PathType Leaf){try{[void]$sb.Append(('<img class="letterhead" alt="Briefkopf" src="data:image/png;base64,{0}">' -f [Convert]::ToBase64String([IO.File]::ReadAllBytes($logo))))}catch{}}
     if($head){[void]$sb.Append("<div class=`"kopf`">$head</div>")}
-    [void]$sb.Append('<h1>Abschlussbericht Computer-Service</h1><table class="meta">')
+    [void]$sb.Append('<h1>Einzelbericht Computer-Service</h1><table class="meta">')
     [void]$sb.Append(("<tr><td class=`"n`">Kunde / Auftrag</td><td><b>{0}</b></td></tr>" -f (& $h $Customer)))
     [void]$sb.Append(("<tr><td class=`"n`">Datum</td><td>{0}</td></tr>" -f (Get-Date -Format 'dd.MM.yyyy')))
     $first=ConvertTo-ReportDate $records[0].Start;$last=ConvertTo-ReportDate $records[-1].End
@@ -1030,21 +1346,28 @@ function New-SessionReport {
     $plainList=New-Object 'System.Collections.Generic.List[string]'
     # Fast gleiche Sätze nur einmal (z. B. aus Analyse und Reparatur): Satzanfang vergleichen.
     $addPlain={param($t) if(-not $t){return};$k=$t.TrimEnd('.');if(@($plainList | Where-Object {$_.StartsWith($k) -or $t.StartsWith($_.TrimEnd('.'))}).Count){return};[void]$plainList.Add($t)}
+    # Startbefund nur einmal: "lief zuletzt am … ohne Neustart" (genauer) schlägt "startet seit dem letzten erfolgreichen Start" (ein beide Sätze standen untereinander).
+    $lastRunText=$null
+    foreach($r in $records){foreach($d in @($r.Details)){if($d -and [string]$d.Name -eq 'Befund beim Start' -and [string]$d.Value -match 'lief Windows ohne Neustart bis (\d{2}\.\d{2}\.\d{4})'){$lastRunText='Windows lief zuletzt am {0} und startet seitdem nicht mehr normal.' -f $Matches[1]}}}
+    if($lastRunText){& $addPlain $lastRunText}
     foreach($r in $records){
-        foreach($p in @($r.Plain)){& $addPlain ([string]$p)}
+        foreach($p in @($r.Plain)){if($lastRunText -and [string]$p -match '^Windows (startet seit dem|lief zuletzt am)'){continue};& $addPlain ([string]$p)}
         foreach($d in @($r.Details)){
             if(-not $d -or -not $d.Name){continue};$v=[string]$d.Value
             switch([string]$d.Name){
                 'Festplattenzustand (SMART)' {if($v -match '^Schlecht'){& $addPlain 'Die Festplatte meldet einen drohenden Ausfall. Ihre Daten sind gefährdet.'}elseif($v -match '^Vorsicht'){& $addPlain 'Die Festplatte zeigt erste Verschleißerscheinungen.'}}
-                'Befund beim Start' {if($v -match 'letzter erfolgreicher Start:\s*(\d{2}\.\d{2}\.\d{4})'){& $addPlain ("Windows startet seit dem {0} nicht mehr normal." -f $Matches[1])}}
+                'Befund beim Start' {if($lastRunText){}elseif($v -match 'letzter erfolgreicher Start:\s*(\d{2}\.\d{2}\.\d{4})'){& $addPlain ("Windows startet seit dem {0} nicht mehr normal." -f $Matches[1])}}
                 'Ermittelte Fehlerursache' {if($v -match 'kumulatives Windows-Update'){& $addPlain 'Ein fehlerhaftes Windows-Update verhindert den normalen Start.'}}
                 'Bluescreens' {if($v -match '^(\d+)\s' -and [int]$Matches[1] -gt 1){& $addPlain 'Windows ist mehrfach mit einem Bluescreen abgestürzt.'}else{& $addPlain 'Windows ist mit einem Bluescreen abgestürzt.'}}
                 'Unvollständiger Update-Vorgang' {& $addPlain 'Ein Windows-Update wurde nicht vollständig installiert.'}
+                'Dateisystemprüfung (CHKDSK)' {if($v -match '^Behoben'){& $addPlain 'Auf der Festplatte wurden Fehler im Dateisystem gefunden und behoben (häufige Ursache: PC ausgeschaltet, ohne Windows herunterzufahren).'}}
                 'Vollständigkeit' {if($v -match '^Achtung'){& $addPlain 'Einige Dateien konnten nicht gesichert werden (Liste liegt vor).'}}
             }
         }
     }
     if(Get-ClockWarning){& $addPlain 'Die eingebaute Uhr des Computers geht falsch – vermutlich ist die Batterie auf der Hauptplatine leer.'}
+    $main=Get-FinalMainCause -Records $records
+    if($main){foreach($p in @($plainList | Where-Object {$_ -match '^Ein veralteter Treiber'})){[void]$plainList.Remove($p)};[void]$sb.Append((ConvertTo-FinalMainCauseHtml $main))}
     [void]$sb.Append('<h2>Was wir festgestellt haben</h2>')
     if($plainList.Count){[void]$sb.Append('<ul class="kunde">');foreach($p in $plainList){[void]$sb.Append(("<li>{0}</li>" -f (& $h $p)))};[void]$sb.Append('</ul>')}
     else{[void]$sb.Append('<p>Es wurden keine eindeutigen Fehler festgestellt.</p>')}
@@ -1057,10 +1380,11 @@ function New-SessionReport {
     foreach($r in $records){
         $cls='ok';$text='Erfolgreich abgeschlossen'
         if($r.Status -eq 'Abgebrochen'){$cls='warn';$text='Abgebrochen – keine Änderungen'}elseif($r.Status -eq 'Fehler'){$cls='err';$text='Nicht erfolgreich'}
+        if([string]$r.TaskId -eq 'Backup' -and [string]$r.Status -in 'Fehler','Abgebrochen' -and -not @($r.Tech|Where-Object{$_}).Count -and -not @($r.Details|Where-Object{$_}).Count){$cls='neutral';$text='Keine Sicherung angelegt'}
         elseif(@($r.Details | Where-Object {$_ -and [string]$_.Value -cmatch '^Hinweis'}).Count){$cls='warn';$text='Abgeschlossen mit Hinweis'}
         $title=if($r.TaskId -eq 'Diagnose'){'Fehleranalyse (Startproblem)'}else{[string]$r.Title}
         [void]$sb.Append(("<tr><td>{0} <span class=`"zeit`">({1:dd.MM. HH:mm} Uhr)</span></td><td class=`"{2}`">{3}</td></tr>" -f (& $h $title),(ConvertTo-ReportDate $r.Start),$cls,$text))
-        foreach($d in @($r.Details)){if($d -and $d.Name -eq 'Empfehlung' -and -not $warnings.Contains([string]$d.Value)){[void]$warnings.Add([string]$d.Value)}}
+        foreach($d in @($r.Details)){if($d -and $d.Name -eq 'Empfehlung'){$w=ConvertTo-CustomerWarning ([string]$d.Value);if($w -and -not $warnings.Contains($w)){[void]$warnings.Add($w)}}}
     }
     [void]$sb.Append('</table>')
     $clockWarning=Get-ClockWarning
@@ -1087,7 +1411,7 @@ function New-SessionReport {
     foreach($r in $records){
         $statusText=switch([string]$r.Status){'Erfolgreich'{'Erfolgreich'}'Abgebrochen'{'Abgebrochen'}'Fehler'{'FEHLER'}default{[string]$r.Status}}
         [void]$sb.Append(("<h3>{0} <span class=`"zeit`">({1:dd.MM. HH:mm}–{2:HH:mm} Uhr, {3})</span></h3>" -f (& $h $r.Title),(ConvertTo-ReportDate $r.Start),(ConvertTo-ReportDate $r.End),(& $h $statusText)))
-        $rows=@($r.Details | Where-Object {$_ -and $_.Name -and $_.Name -ne 'Empfehlung'})
+        $rows=@($r.Details | Where-Object {$_ -and $_.Name -and ($_.Name -ne 'Empfehlung' -or (ConvertTo-CustomerWarning ([string]$_.Value)) -ne [string]$_.Value)})
         if($rows.Count){[void]$sb.Append('<table class="det">');foreach($d in $rows){$vcls='';if($d.Value -cmatch '^(FEHLER|Schlecht|Nicht erfolgreich)'){$vcls=' class="err"'}elseif($d.Value -cmatch '^(Vorsicht|Achtung|Hinweis)'){$vcls=' class="warn"'};[void]$sb.Append(("<tr><td class=`"n`">{0}</td><td{1}>{2}</td></tr>" -f (& $h $d.Name),$vcls,(& $h $d.Value)))};[void]$sb.Append('</table>')}
         if($r.Status -eq 'Fehler' -and $r.Message){[void]$sb.Append(("<p class=`"err`">Fehlermeldung: {0}</p>" -f (& $h $r.Message)))}
         $tech=@($r.Tech | Where-Object {$_})
@@ -1438,7 +1762,7 @@ function Get-ProfileCloudFolders {
 
 function Get-ProfileExtraItems {
     # Vom Nutzer angelegte Ordner und lose Dateien direkt im Benutzerverzeichnis. Nie: versteckt/System, Name beginnt mit "."
-    # (.cache,.claude,.codex …), Junctions/Verknuepfungen, Windows-Ordner, Cloud-Ordner, bereits gesicherte verschobene Ordner.
+    # (.cache,.codex …), Junctions/Verknuepfungen, Windows-Ordner, Cloud-Ordner, bereits gesicherte verschobene Ordner.
     param([string]$ProfilePath,[string[]]$SkipPaths=@())
     $folders=@();$files=@();$ignored=@()
     foreach($entry in @(Get-ChildItem -LiteralPath $ProfilePath -Force -ErrorAction SilentlyContinue)){
@@ -1711,7 +2035,9 @@ function Invoke-CustomerBackup {
     $target=Read-DriveLetter 'Wohin soll gesichert werden? Nur Laufwerke außer dem Kunden-Windows (externe Platte oder Stick).' $targetRoots -Nav 'Ziel'
     $customer=Read-TaskInput -Prompt 'Kundenname / Auftragsnummer fuer den Sicherungsordner' -Title 'Sicherung benennen' -Default $script:ReportCustomer
     if($null -eq $customer){throw 'Sicherung abgebrochen.'}
-    if($customer -notmatch '^[\p{L}\p{N}._ -]+$' -or $customer -match '^\.\.?$'){throw 'Der Kundenname enthaelt unzulaessige Zeichen.'}
+    # Nur in Ordnernamen verbotene Zeichen ersetzen (ein 'ein Kundengerät, Piere' wurde wegen des Kommas abgelehnt)
+    $customer=(($customer -replace '[\\/:*?"<>|\x00-\x1f]','_').Trim()).TrimEnd('.',' ')
+    if(-not $customer -or $customer -match '^[._ ]+$'){throw 'Bitte einen Kundennamen bzw. eine Auftragsnummer eingeben.'}
     if(-not (Get-CurrentVisit)){$script:ReportCustomer=$customer}
     $exportDrivers=Confirm-TaskAction -Prompt 'Treiber des Kunden-Windows mitsichern? Treiber von Drittherstellern (Grafik, Chipsatz, WLAN, Drucker …) kommen in den Unterordner _Treiber – hilfreich bei einer Neuinstallation auf DEMSELBEN Gerät, besonders wenn der Hersteller ältere Treiber nicht mehr anbietet (meist 0,5–3 GB, 1–5 Minuten).' -Title 'Treiber mitsichern?' -Nav 'Treiber'
     $backupBase=Join-Path $target (Join-Path 'Datensicherung' ('{0}_{1}' -f $customer,(Get-Date -Format 'yyyy-MM-dd_HHmmss')))
@@ -2092,6 +2418,7 @@ function Add-StartupRepairReport {
     $text='Startreparatur von Windows'
     if($Info.Attempts){$text+=" $($Info.Attempts)x erfolglos"}
     if($Info.LastBoot){$text+=", letzter erfolgreicher Start: $($Info.LastBoot)"}
+    if($Info.PSObject.Properties['LastRun'] -and $Info.LastRun){$text+=(", danach lief Windows ohne Neustart bis {0:dd.MM.yyyy HH:mm} Uhr" -f $Info.LastRun)}
     Add-ReportDetail 'Befund beim Start' $text
     if($Info.Causes.Count){Add-ReportDetail 'Ermittelte Fehlerursache' (($Info.Causes -join '; ')+$(if($Info.FaultyLcu){' (fehlerhaftes kumulatives Windows-Update)'}else{''}))}
 }
@@ -2923,6 +3250,97 @@ function Invoke-SystemRestore {
     finally{$saved=$null;if($dataRoot){$saved=Save-LogsToDataDrive -LogDir $logDir -DataRoot $dataRoot};if($saved){Write-Host ("`nProtokolle gespeichert in: {0}" -f $saved) -ForegroundColor Cyan}}
 }
 
+# ===================== Problemtreiber deaktivieren (umbenennen) / wieder aktivieren =====================
+# ein PxHlpa64.sys musste per Eingabeaufforderung umbenannt werden -> eigene Aufgabe.
+$script:DisabledDriverSuffix='.WinLiveStick-aus'
+
+function Rename-OfflineDriverFile {
+    # Benennt eine Treiberdatei um; bei verweigertem Zugriff Besitz übernehmen und Administratoren Vollzugriff geben, dann erneut.
+    param([string]$Path,[string]$NewName,[string]$LogPath)
+    try{Rename-Item -LiteralPath $Path -NewName $NewName -ErrorAction Stop;return}catch{Add-ToolkitLog $LogPath ("Umbenennen verweigert ({0}) – übernehme Besitz und versuche erneut." -f $_.Exception.Message)}
+    & (Get-WindowsExe 'takeown.exe') /f $Path /a 2>&1 | ForEach-Object {Add-ToolkitLog $LogPath ("takeown: {0}" -f $_)}
+    & (Get-WindowsExe 'icacls.exe') $Path /grant '*S-1-5-32-544:F' 2>&1 | ForEach-Object {Add-ToolkitLog $LogPath ("icacls: {0}" -f $_)}
+    Rename-Item -LiteralPath $Path -NewName $NewName -ErrorAction Stop
+}
+
+function Invoke-DriverDisable {
+    # Rückgabe $false = abgebrochen (nichts geändert).
+    $windows=@(Get-WindowsDriveCandidates);if(-not $windows.Count -and (Invoke-BitLockerUnlock)){$windows=@(Get-WindowsDriveCandidates)};if(-not $windows.Count){throw (Add-BitLockerHint 'Kein Offline-Windows gefunden.')}
+    Write-Host 'Gefundene Windows-Installationen:' -ForegroundColor Cyan;Format-DriveList $windows
+    $drive=Read-DriveLetter 'Welches Windows soll bearbeitet werden?' $windows -Nav 'Windows-Laufwerk';$root=$drive.TrimEnd('\')+'\'
+    $logDir=New-WorkLogDir 'Treiber'
+    $log=Join-Path $logDir 'WinRE_Treiber_deaktivieren.log';Initialize-Log $log "Problemtreiber deaktivieren / wieder aktivieren fuer $root"
+    $dataRoot=Find-DataDrive
+    try{
+        $driverDir=Join-Path $root 'Windows\System32\drivers'
+        if(-not (Test-Path -LiteralPath $driverDir -PathType Container)){throw "Treiberordner nicht gefunden: $driverDir"}
+        $items=New-Object System.Collections.ArrayList;$choices=New-Object System.Collections.ArrayList
+        foreach($kd in @(Get-KnownProblemDrivers -WindowsRoot $root)){
+            [void]$items.Add(@{Title=('{0} deaktivieren' -f $kd.File);Sub=('Version {0} (behoben ab {1}) – {2}' -f $kd.Version,$kd.FixedVersion,$kd.Software);Badge='Bekanntes Startproblem';BadgeKind='red'})
+            [void]$choices.Add([pscustomobject]@{Action='Disable';Path=$kd.Path;File=$kd.File;Version=$kd.Version;Note=$kd.Software})
+            Add-ToolkitLog $log ("Bekannter Problemtreiber gefunden: {0} Version {1}" -f $kd.Path,$kd.Version)
+        }
+        foreach($f in @(Get-ChildItem -LiteralPath $driverDir -Filter ('*.sys'+$script:DisabledDriverSuffix) -File -Force -ErrorAction SilentlyContinue)){
+            $orig=$f.Name.Substring(0,$f.Name.Length-$script:DisabledDriverSuffix.Length)
+            [void]$items.Add(@{Title=('{0} wieder aktivieren' -f $orig);Sub='Vom WinLiveStick deaktiviert – Datei zurückbenennen';Badge='Deaktiviert';BadgeKind='grey'})
+            [void]$choices.Add([pscustomobject]@{Action='Enable';Path=$f.FullName;File=$orig;Version='';Note=''})
+        }
+        [void]$items.Add(@{Title='Anderen Treiber deaktivieren …';Sub='Dateinamen eingeben (z. B. aus Bluescreen, Startprotokoll ntbtlog.txt oder Analyse)';BadgeKind='orange'})
+        [void]$choices.Add([pscustomobject]@{Action='Manual';Path='';File='';Version='';Note=''})
+        $index=Read-TaskChoice -Prompt 'Welcher Treiber soll deaktiviert bzw. wieder aktiviert werden?' -Title 'Treiber auswählen' -Items $items.ToArray() -Nav 'Treiber'
+        if($index -lt 0){Add-ToolkitLog $log 'Abgebrochen bei der Auswahl; nichts geändert.';return $false}
+        $c=$choices[$index]
+        if($c.Action -eq 'Manual'){
+            $name=Read-TaskInput -Prompt 'Dateiname des Treibers in Windows\System32\drivers (z. B. PxHlpa64.sys):' -Title 'Treiber' -Nav 'Treiber'
+            if($null -eq $name){Add-ToolkitLog $log 'Abgebrochen bei der Eingabe; nichts geändert.';return $false}
+            $name=[IO.Path]::GetFileName($name.Trim().Trim('"'))
+            if($name -notmatch '^[\w.\-]+$'){throw "Ungültiger Dateiname: $name"}
+            if($name -notmatch '\.sys$'){$name+='.sys'}
+            $path=Join-Path $driverDir $name
+            if(-not (Test-Path -LiteralPath $path -PathType Leaf)){throw "Treiber nicht gefunden: $path"}
+            $vi=$null;try{$vi=[Diagnostics.FileVersionInfo]::GetVersionInfo($path)}catch{}
+            $company=if($vi){([string]$vi.CompanyName).Trim()}else{''}
+            if($company -match '(?i)^Microsoft'){
+                Add-ToolkitLog $log ("Abgelehnt: {0} stammt von '{1}' (Windows-eigener Treiber)." -f $name,$company)
+                throw "$name ist ein Windows-eigener Treiber (Hersteller: $company). Ohne ihn startet Windows ggf. gar nicht mehr – nicht deaktivieren. Stattdessen 'Offline-Windows reparieren' bzw. 'Systemwiederherstellung'."
+            }
+            $c=[pscustomobject]@{Action='Disable';Path=$path;File=$name;Version=$(if($vi){([string]$vi.FileVersion).Trim()}else{''});Note=$(if($company){"Hersteller: $company"}elseif($vi -and $vi.FileDescription){[string]$vi.FileDescription}else{'Hersteller unbekannt'})}
+            Add-ToolkitLog $log ("Manuell gewählt: {0} Version {1} ({2})" -f $path,$c.Version,$c.Note)
+        }
+        if($c.Action -eq 'Disable'){
+            $target=$c.File+$script:DisabledDriverSuffix
+            if(Test-Path -LiteralPath (Join-Path $driverDir $target)){throw "Es gibt bereits eine deaktivierte Kopie ($target). Zuerst diese wieder aktivieren oder von Hand löschen."}
+            $question="Treiber $($c.File)$(if($c.Version){' (Version '+$c.Version+')'}) wird deaktiviert.`r`n`r`n$($c.Note)`r`n`r`nDie Datei wird in $target umbenannt; Windows lädt den Treiber dann nicht mehr. Das zugehörige Programm funktioniert danach ggf. nicht mehr – im laufenden Windows deinstallieren oder aktualisieren.`r`n`r`nRückgängig: dieselbe Aufgabe erneut starten.`r`n`r`nJetzt deaktivieren?"
+            if(-not (Confirm-TaskAction -Prompt $question -Title 'Treiber deaktivieren')){Add-ToolkitLog $log 'Abgebrochen vor dem Umbenennen; nichts geändert.';return $false}
+            Rename-OfflineDriverFile -Path $c.Path -NewName $target -LogPath $log
+            Add-ToolkitLog $log ("TREIBER DEAKTIVIERT: {0} -> {1}" -f $c.Path,$target)
+            Add-ReportDetail 'Treiber deaktiviert' ("{0}{1}" -f $c.File,$(if($c.Version){' (Version '+$c.Version+')'}else{''}))
+            # Kundensätze (ein Befund fehlte auf Seite 1, "das zugehörige Programm" war unklar).
+            if($c.File -ieq 'PxHlpa64.sys'){
+                $plain='Ein veralteter Treiber einer älteren Brenn- bzw. Bildbearbeitungssoftware hat den Start von Windows verhindert (von Microsoft bestätigter Fehler). Der Treiber wurde abgeschaltet.'
+                $rec='Ältere Brennsoftware (z. B. Roxio, Sonic, Corel) bzw. Photoshop Elements aktualisieren oder deinstallieren, falls nicht benötigt. Der abgeschaltete Treiber wird für Windows nicht gebraucht.'
+            }else{
+                $plain=('Ein Treiber ({0}) wurde abgeschaltet, weil er den Start von Windows verhindern kann.' -f $c.File)
+                $rec=('PC normal starten; danach das Programm, zu dem der Treiber {0} gehört ({1}), aktualisieren oder deinstallieren.' -f $c.File,$c.Note)
+            }
+            if(-not $script:ReportPlain.Contains($plain)){[void]$script:ReportPlain.Add($plain)}
+            Add-ReportDetail 'Empfehlung' $rec
+            Write-Host ("`nTreiber {0} deaktiviert. Jetzt den PC normal starten und prüfen." -f $c.File) -ForegroundColor Green
+            return $true
+        }
+        # Enable
+        $origPath=Join-Path $driverDir $c.File
+        if(Test-Path -LiteralPath $origPath){throw "$($c.File) ist bereits wieder vorhanden (z. B. durch Neuinstallation des Programms). Die deaktivierte Kopie bleibt liegen: $($c.Path)"}
+        if(-not (Confirm-TaskAction -Prompt "Treiber $($c.File) wieder aktivieren (Datei zurückbenennen)?`r`n`r`nWar er die Ursache des Startproblems, startet Windows danach wieder nicht." -Title 'Treiber wieder aktivieren' -DefaultNo)){Add-ToolkitLog $log 'Abgebrochen vor dem Zurückbenennen; nichts geändert.';return $false}
+        Rename-OfflineDriverFile -Path $c.Path -NewName $c.File -LogPath $log
+        Add-ToolkitLog $log ("TREIBER WIEDER AKTIVIERT: {0} -> {1}" -f $c.Path,$c.File)
+        Add-ReportDetail 'Treiber wieder aktiviert' $c.File
+        Write-Host ("`nTreiber {0} wieder aktiviert." -f $c.File) -ForegroundColor Green
+        return $true
+    }catch{Add-ToolkitLog $log ("FEHLER: {0}" -f $_.Exception.Message);throw}
+    finally{$saved=$null;if($dataRoot){$saved=Save-LogsToDataDrive -LogDir $logDir -DataRoot $dataRoot};if($saved){Write-Host ("`nProtokolle gespeichert in: {0}" -f $saved) -ForegroundColor Cyan}}
+}
+
 # ===================== Startproblem analysieren (nur lesen, keine Aenderungen) =====================
 
 function Read-FileTail {
@@ -3221,7 +3639,8 @@ function Invoke-StartupDiagnosis {
         # ---- Windows-Startreparatur
         Write-Host "`n[2/8] Protokoll der Windows-Startreparatur (SrtTrail) …" -ForegroundColor Cyan
         $srt=$null;try{$srt=Get-StartupRepairInfo -WindowsRoot $root -LogPath $log}catch{Add-ToolkitLog $log "WARNUNG: SrtTrail: $($_.Exception.Message)"}
-        if($srt){Add-StartupRepairReport $srt;& $fact ("Startreparatur: {0} Versuche, letzter erfolgreicher Start {1}, Ursache: {2}" -f $srt.Attempts,$srt.LastBoot,$(if($srt.Causes.Count){$srt.Causes -join ' | '}else{'keine'}))}
+        $srtOrig=$srt
+        if($srt){& $fact ("Startreparatur: {0} Versuche, letzter erfolgreicher Start {1}, Ursache: {2}" -f $srt.Attempts,$srt.LastBoot,$(if($srt.Causes.Count){$srt.Causes -join ' | '}else{'keine'}))}
         else{& $fact 'Kein Protokoll der Windows-Startreparatur vorhanden (WinRE hat noch nicht automatisch repariert).'}
         # Ist das SrtTrail-Protokoll überholt? Lief Windows danach noch (neuestes Ereignis im System-Ereignisprotokoll),
         # gelten dessen "letzter erfolgreicher Start" und Ursache nicht mehr.
@@ -3233,6 +3652,15 @@ function Invoke-StartupDiagnosis {
             & $fact ("Das Startreparatur-Protokoll ist überholt: Windows lief nach dessen Eintrag noch (zuletzt {0:dd.MM.yyyy HH:mm}). Dessen Ursache und Datum werden nicht mehr gewertet." -f $lastActivity)
             $srt=[pscustomobject]@{LastBoot=$lastActivity.ToString('dd.MM.yyyy HH:mm')+' Uhr (laut Ereignisprotokoll)';LastBootDate=$lastActivity;Attempts=$srt.Attempts;AttemptCount=0;Causes=@();Tokens=@();FaultyLcu=$false;FileTime=$srt.FileTime}
         }
+        elseif($srt -and $srt.LastBootDate -and $lastActivity -and $lastActivity -gt $srt.LastBootDate.AddHours(2)){
+            # PC lief nach dem letzten erfolgreichen Start ohne Neustart weiter, die Startreparatur kam erst danach
+            # (ein Start 01.12., lief bis 08.12. 23:30 – Kundenbericht sagte fälschlich "startet seit 01.12. nicht").
+            $srtOrig | Add-Member -NotePropertyName LastRun -NotePropertyValue $lastActivity -Force
+            & $fact ("Windows lief nach dem letzten erfolgreichen Start ohne Neustart bis {0:dd.MM.yyyy HH:mm}; die Startprobleme beginnen danach." -f $lastActivity)
+        }
+        if($srtOrig){Add-StartupRepairReport $srtOrig}
+        # Startreparatur NACH dem letzten Ereignis = Windows startet zurzeit nicht (auch wenn das letzte Ereignis < 24 h alt ist)
+        $startFailsNow=[bool]($srt -and -not $srtStale -and $srt.FileTime -and $lastActivity -and $srt.FileTime -gt $lastActivity)
 
         # ---- Unvollstaendige Update-Vorgaenge
         Write-Host "`n[3/8] Unvollständige Update-Vorgänge …" -ForegroundColor Cyan
@@ -3261,12 +3689,12 @@ function Invoke-StartupDiagnosis {
         # ---- Treiber mit bekannten Startproblemen (PxHlpa64.sys < 3.1.17 + Updates ab 28.10.2026, Microsoft 02.12.2026)
         try{
             foreach($kd in @(Get-KnownProblemDrivers -WindowsRoot $root)){
-                $runsNow=($lastActivity -and $lastActivity -gt (Get-Date).AddHours(-24) -and -not $clockWarning)
+                $runsNow=($lastActivity -and $lastActivity -gt (Get-Date).AddHours(-24) -and -not $clockWarning -and -not $startFailsNow)
                 & $fact ("BEKANNTER PROBLEMTREIBER: {0} Version {1} (behoben ab {2}) – {3}" -f $kd.Path,$kd.Version,$kd.FixedVersion,$kd.Software)
                 Add-ReportDetail 'Bekannter Problemtreiber' ("{0} Version {1} (behoben ab {2})" -f $kd.File,$kd.Version,$kd.FixedVersion)
                 $why=("{0} Version {1} ist vorhanden ({2}). Bekannter Fehler: {3}. Abhilfe laut Microsoft: Treiber umbenennen, danach die Software aktualisieren oder deinstallieren. Vor Neuinstallation oder Datenträgertausch zuerst das versuchen." -f $kd.File,$kd.Version,$kd.Software,$kd.Problem)
-                if($runsNow){Add-DiagnosisRecommendation $rec 4 '' ("Treiber {0} ersetzen (bekanntes Startproblem)" -f $kd.File) ("Windows lief zuletzt noch – das Problem tritt nur mit aktivierter VBS auf, kann aber mit dem nächsten Update auftreten. "+$why)}
-                else{Add-DiagnosisRecommendation $rec 1 '' ("Treiber {0} deaktivieren (bekanntes Startproblem)" -f $kd.File) $why}
+                if($runsNow){Add-DiagnosisRecommendation $rec 4 'DisableDriver' ("Treiber {0} ersetzen (bekanntes Startproblem)" -f $kd.File) ("Windows lief zuletzt noch – das Problem tritt nur mit aktivierter VBS auf, kann aber mit dem nächsten Update auftreten. "+$why)}
+                else{Add-DiagnosisRecommendation $rec 1 'DisableDriver' ("Treiber {0} deaktivieren (bekanntes Startproblem)" -f $kd.File) $why}
             }
         }catch{Add-ToolkitLog $log "WARNUNG: Treiberprüfung (bekannte Startprobleme) fehlgeschlagen: $($_.Exception.Message)"}
 
@@ -3553,6 +3981,8 @@ function Invoke-StartupDiagnosis {
         if($first -and $top -ne $first){$text+="`r`n`r`nDanach im Toolkit: "+$first.Title}
         if($backupHint){$text+="`r`n`r`n"+$backupHint}
         [IO.File]::WriteAllText($recFile,([pscustomobject]@{TaskId=$(if($first){[string]$first.TaskId}else{''});Title=$(if($first){[string]$first.Title}else{[string]$top.Title});Text=$text;BackupFirst=[bool]$backupHint;Created=(Get-Date).ToString('yyyy-MM-dd HH:mm:ss',[Globalization.CultureInfo]::InvariantCulture);All=$all} | ConvertTo-Json -Compress -Depth 4),[Text.UTF8Encoding]::new($false))
+        # Auch auf der Datenpartition: nach einem PE-Neustart ist X: leer, die Empfehlung soll trotzdem weiter gelten.
+        try{$pdir=Get-PersistentSessionDir -Create;if($pdir){Copy-Item -LiteralPath $recFile -Destination (Join-Path $pdir 'empfehlung.json') -Force}}catch{}
         # Befunde als eigene Datei (zum Weitergeben/Auswerten)
         [IO.File]::WriteAllLines((Join-Path $logDir 'WinRE_Diagnose_Befunde.txt'),[string[]](@("Startproblem-Analyse $root  [WinLiveStick v$($script:ToolkitVersion)]  $(Get-Date -Format 'dd.MM.yyyy HH:mm')",'','BEFUNDE:')+@($facts | ForEach-Object {"- $_"})+@('','EMPFEHLUNGEN:')+@($sorted | ForEach-Object {"- $($_.Title): $($_.Reason)"})),[Text.UTF8Encoding]::new($true))
     }catch{
@@ -3766,7 +4196,11 @@ function Invoke-OfflineRepair {    $windows=@(Get-WindowsDriveCandidates);if(-no
                     if($exportCode -eq 0 -and (Test-Path -LiteralPath $tempWim -PathType Leaf)){$mountFile=$tempWim;$mountIndex=1}else{$exportOk=$false;Add-ToolkitLog $log 'WARNUNG: ESD-Export fehlgeschlagen (Platz auf dem Stick?); DISM nutzt nur den lokalen Komponentenspeicher.'}
                 }
                 if($exportOk){
-                    $mountDir=Join-Path $usb ('WinRE_Mount_'+[guid]::NewGuid().ToString('N'))
+                    # DISM bindet nur auf festen Laufwerken ein (ein 0xC1420134 auf der Stick-Datenpartition) ->
+                    # Wechseldatenträger: Einbindeordner auf dem Kunden-Windows-Laufwerk (schreibgeschützt, wird danach entfernt).
+                    $mountBase=$usb
+                    try{if(([IO.DriveInfo]::new($usb)).DriveType -ne [IO.DriveType]::Fixed){$wd=[IO.DriveInfo]::new($root);if($wd.DriveType -eq [IO.DriveType]::Fixed -and $wd.AvailableFreeSpace -gt 2GB){$mountBase=$wd.RootDirectory.FullName;Add-ToolkitLog $log ("Einbindeordner auf {0} (Stick-Datenpartition ist ein Wechseldatenträger)" -f $mountBase)}}}catch{}
+                    $mountDir=Join-Path $mountBase ('WinRE_Mount_'+[guid]::NewGuid().ToString('N'))
                     New-Item -ItemType Directory -Path $mountDir -ErrorAction Stop | Out-Null
                     [void](Invoke-NativeLogged $dism @('/English','/Cleanup-Mountpoints',("/LogPath:{0}" -f $dismLog)) 'Verwaiste WIM-Einbindungen bereinigen' $log)
                     $mountCode=Invoke-NativeLogged $dism @('/English','/Mount-Image',("/ImageFile:{0}" -f $mountFile),("/Index:{0}" -f $mountIndex),("/MountDir:{0}" -f $mountDir),'/ReadOnly',("/ScratchDir:{0}" -f $scratch),("/LogPath:{0}" -f $dismLog)) 'WIM-Abbild schreibgeschützt einbinden' $log
@@ -3828,6 +4262,8 @@ function Invoke-OfflineRepair {    $windows=@(Get-WindowsDriveCandidates);if(-no
             $countText=if($dismCorruptCount){"$dismCorruptCount Datei(en)"}else{'einige Dateien'}
             $dismStatus="HINWEIS: $countText im Komponentenspeicher offline nicht reparierbar (0x800F0915), Systemdateien laut SFC intakt"
             Add-ToolkitLog $log 'DISM 0x800F0915 bei sauberem SFC: als Hinweis gewertet (betrifft nur den Komponentenspeicher, nicht die aktiven Systemdateien).'
+            # Allgemeine Nachreparatur-Empfehlung von oben ersetzen (ein beide standen im Bericht).
+            foreach($old in @($script:ReportDetails.ToArray() | Where-Object {$_.Name -eq 'Empfehlung' -and [string]$_.Value -like 'Komponentenspeicher nachreparieren*'})){[void]$script:ReportDetails.Remove($old)}
             Add-ReportDetail 'Empfehlung' 'Komponentenspeicher am laufenden Windows mit Internetverbindung nachreparieren: Eingabeaufforderung als Administrator, „DISM /Online /Cleanup-Image /RestoreHealth“. Bleibt der Befund, zusätzlich „DISM /Online /Cleanup-Image /StartComponentCleanup“. Der Start und Betrieb von Windows ist davon nicht beeinträchtigt (SFC ohne Befund).'
         }
 
@@ -3879,12 +4315,13 @@ function Invoke-WorkerTask {
             'BootRepair' {$result=Invoke-BootRepair}
             'RestorePoint' {$result=Invoke-RestorePointRestore}
             'SystemRestore' {$result=Invoke-SystemRestore}
+            'DisableDriver' {$result=Invoke-DriverDisable}
             'Backup' {Invoke-CustomerBackup}
             'RemoveUpdate' {$result=Invoke-RemoveLatestCumulativeUpdate}
             'OfflineRepair' {Invoke-OfflineRepair}
             default {throw "Unbekannte Aufgabe: $TaskId"}
         }
-        if($TaskId -in 'RemoveUpdate','BootRepair','RestorePoint','SystemRestore' -and $result -eq $false){
+        if($TaskId -in 'RemoveUpdate','BootRepair','RestorePoint','SystemRestore','DisableDriver' -and $result -eq $false){
             Write-Host "`nVom Benutzer abgebrochen; nichts wurde geaendert." -ForegroundColor Yellow
             Save-SessionRecord -TaskId $TaskId -Status 'Abgebrochen' -Message 'Vom Benutzer abgebrochen; nichts wurde geändert.' -Start $start
             return 2
@@ -3928,6 +4365,7 @@ $script:StickTasks=@(
     [pscustomobject]@{TaskId='RemoveUpdate';Label='Kumulatives Update entfernen';Short='Update entfernen';Kind='orange';Description='Entfernt ein installiertes kumulatives Windows-Update offline. Vorher wird ein Sicherungspunkt (Registry) angelegt.'},
     [pscustomobject]@{TaskId='BootRepair';Label='Bootreparatur (Startdateien)';Short='Bootreparatur';Kind='orange';Description='Erstellt die Startdateien (BCD) neu – schnell, ca. 1 Minute. Vorher Sicherungspunkt.'},
     [pscustomobject]@{TaskId='OfflineRepair';Label='Offline-Windows reparieren';Short='Offline-Reparatur';Kind='orange';Description='SMART, CHKDSK, DISM mit dem Windows-Abbild vom Stick, SFC und Startdateien (30+ Minuten). Vorher Sicherungspunkt.'},
+    [pscustomobject]@{TaskId='DisableDriver';Label='Problemtreiber deaktivieren';Short='Treiber deaktivieren';Kind='orange';Description='Benennt einen Treiber, der den Start verhindert (z. B. PxHlpa64.sys), offline um – oder macht das wieder rückgängig.'},
     [pscustomobject]@{TaskId='RestorePoint';Label='Sicherungspunkt zurückspielen';Short='Sicherungspunkt';Kind='orange';Description='Setzt die Registry des Kunden-Windows auf einen vom Toolkit oder Service-Kit angelegten Sicherungspunkt zurück.'},
     [pscustomobject]@{TaskId='SystemRestore';Label='Systemwiederherstellung (Windows)';Short='Systemwiederherst.';Kind='orange';Description='Startet die Windows-Systemwiederherstellung (rstrui) für das Kunden-Windows: zurück auf einen Wiederherstellungspunkt.'}
 )
@@ -3968,6 +4406,11 @@ function Get-StickTaskIntro {
         'RestorePoint'{@(
             @{Title='Was passiert';Sub='Die Registry des Kunden-Windows wird auf einen Sicherungspunkt zurückgesetzt (WinLiveStick oder System-Service-Kit). Dateiänderungen durch DISM/SFC bleiben.'},
             @{Title='Sicherheit';Sub='Vorher wird der jetzige Stand gesichert; zurückgespielt wird erst nach Eingabe von ZURUECKSPIELEN.'}
+        )}
+        'DisableDriver'{@(
+            @{Title='Was passiert';Sub='Bekannte Problemtreiber (z. B. PxHlpa64.sys unter 3.1.17) werden angeboten; ein anderer Treiber lässt sich per Dateiname wählen. Der Treiber wird nur umbenannt (Endung .WinLiveStick-aus) – Windows lädt ihn dann nicht mehr.'},
+            @{Title='Rückgängig';Sub='Dieselbe Aufgabe zeigt deaktivierte Treiber an und benennt sie auf Wunsch zurück.'},
+            @{Title='Schutz';Sub='Windows-eigene Treiber (Hersteller Microsoft) werden nicht deaktiviert – ohne sie startet Windows nicht.';Tone='warn'}
         )}
         'SystemRestore'{@(
             @{Title='Was passiert';Sub='Die Windows-Systemwiederherstellung setzt Systemdateien, Treiber und Registry auf einen Wiederherstellungspunkt zurück; persönliche Dateien bleiben.'},
@@ -4610,6 +5053,7 @@ function Start-TwRun {
     Show-TwRunView;Show-TwRunState
     $recFile=Join-Path $script:SessionDir 'empfehlung.json'
     if($tw.TaskId -eq 'Diagnose' -and (Test-Path -LiteralPath $recFile)){Remove-Item -LiteralPath $recFile -Force -ErrorAction SilentlyContinue}
+    if($tw.TaskId -eq 'Diagnose'){try{$pdir=Get-PersistentSessionDir;if($pdir){$pf=Join-Path $pdir 'empfehlung.json';if(Test-Path -LiteralPath $pf){Remove-Item -LiteralPath $pf -Force -ErrorAction SilentlyContinue}}}catch{}}
     try{
         $base=Join-Path ([IO.Path]::GetTempPath()) ('WinLiveTask_{0}' -f [guid]::NewGuid().ToString('N'))
         $tw.QuestionDir=Join-Path $base 'Fragen';New-Item -ItemType Directory -Path $tw.QuestionDir -Force | Out-Null
@@ -5090,12 +5534,65 @@ function Invoke-ReportDialog {
     $target=if($visit){$visit.ReportDir}else{'Berichte-Logs\Ohne_Termin'}
     $introText=if($records.Count){'{0} Aufgabe(n) kommen in den Bericht. Ablage: {1}' -f $records.Count,$target}else{''}
     $intro=@{Kind='intro';Title='Aufgaben dieser Sitzung';Nav='Übersicht';Text=$introText;Items=$rows;Error=$(if($records.Count){$null}else{'In dieser Sitzung wurde noch keine Aufgabe ausgeführt – es gibt nichts zu berichten.'})}
-    $wizard=@{Title='Abschlussbericht erstellen';Subtitle='Druckfertiger Bericht: Seite 1 für den Kunden, danach der Technikerteil mit Befunden und Plan.';IntroPage=$intro;StartText='Weiter'
+    $wizard=@{Title='Bericht erstellen';Subtitle='Einzelbericht dieser Sitzung (Kunde + Technik) oder Abschlussbericht für den Kunden (alle Sitzungen).';IntroPage=$intro;StartText='Weiter'
         IntroNav='Übersicht';RunNav='Bericht erstellen';DoneNav='Ergebnis';DefaultResult=(-not $records.Count);Data=@{Customer=$default;Remark='';File=$null}
-        Next={Show-ReportCustomerPage}}
+        Next={Show-ReportKindPage}}
     return [bool](Open-StickTaskWindow -TaskId 'Report' -Owner $Owner -Wizard $wizard)
 }
-function Show-ReportCustomerPage {
+function Show-ReportKindPage {
+    # Einzelbericht (nur diese Sitzung, mit Technikerteil) oder Abschlussbericht (alle Sitzungen des Kunden, nur Kundenteil).
+    $visit=Get-CurrentVisit
+    $items=@(
+        @{Title='Einzelbericht (diese Sitzung)';Sub='Kundenseite + Technikerteil dieser Sitzung, Ablage im Sitzungsordner.';Short='Einzelbericht'},
+        @{Title='Abschlussbericht für den Kunden';Sub=$(if($visit){'Alle Sitzungen (Service-Stick und Service-Kit) chronologisch, nur Kundenteil – ein Bericht zum Ausdrucken.'}else{'Erst möglich, wenn ein Kunde festgelegt ist.'});Short='Abschlussbericht';Disabled=(-not $visit)}
+    )
+    Show-TwLocalPage @{Kind='choice';Title='Welcher Bericht?';Nav='Berichtsart';Text='Jede Sitzung hat ihren Einzelbericht. Der Abschlussbericht fasst alle Sitzungen des Kunden zusammen; gleicher Fall = derselbe Bericht wird fortgeschrieben.';Items=$items;Selected=0;NextText='Weiter'} {param($index)
+        if([int]$index -eq 1){Show-FinalScopePage}else{Show-ReportCustomerPage}
+    }
+}
+function Show-FinalScopePage {
+    $d=$script:Tw.Data;$visit=Get-CurrentVisit
+    $d.CustomerDir=Split-Path -Parent $visit.VisitDir
+    $all=@(Get-FinalSessions $d.CustomerDir);$case=@(Get-FinalCaseSessions $all)
+    if(-not $all.Count){Complete-TwWizard -Status 'Kein Abschlussbericht' -Tone 'warn' -Text 'Für diesen Kunden gibt es noch keine abgeschlossenen Aufgaben.';return}
+    $desc={param($list) (@($list | ForEach-Object {'{0:dd.MM. HH:mm} {1}' -f $_.Started,$(if($_.Label -like 'Service-Stick*'){'Stick'}elseif($_.Label -like 'System*'){'Kit'}else{'Stick+Kit'})})) -join ' · '}
+    $d.FinalAll=$all;$d.FinalCase=$case
+    $items=@(
+        @{Title=('Aktueller Fall ({0} Sitzung(en))' -f $case.Count);Sub=(& $desc $case);Short='aktueller Fall';Badge='empfohlen';BadgeKind='green'},
+        @{Title=('Alle Sitzungen des Kunden ({0})' -f $all.Count);Sub=('ab {0:dd.MM.yyyy}' -f $all[0].Started);Short='alle Sitzungen';Disabled=($all.Count -le $case.Count)}
+    )
+    Show-TwLocalPage @{Kind='choice';Title='Welche Sitzungen?';Nav='Umfang';Text=('Kunde {0}. Aktueller Fall = Sitzungen ohne Pause von mehr als 14 Tagen.' -f $visit.Customer);Items=$items;Selected=0;NextText='Weiter'} {param($index)
+        $d=$script:Tw.Data;$d.FinalSessions=if([int]$index -eq 1){$d.FinalAll}else{$d.FinalCase};Show-FinalRemarkPage
+    }
+}
+function Show-FinalRemarkPage {
+    Show-TwLocalPage @{Kind='text';Multiline=$true;Title='Bemerkung für den Kunden';Nav='Bemerkung';Text='Optional – erscheint im Abschlussbericht unter "Bemerkung". Leer lassen, wenn keine.';Value=[string]$script:Tw.Data.Remark;NextText='Abschlussbericht erstellen';NextStyle='green'} {param($value)
+        $script:Tw.Data.Remark=([string]$value).Trim();Invoke-FinalReportBuild
+    }
+}
+function Invoke-FinalReportBuild {
+    $tw=$script:Tw;$d=$tw.Data;$visit=Get-CurrentVisit
+    Show-TwBusy -Title 'Abschlussbericht wird erstellt …' -Text 'Alle Sitzungen des Kunden werden zusammengestellt (einige Sekunden).'
+    $file=$null;$err=$null
+    try{
+        $logo='';$logoPath=Join-Path $script:ToolkitRoot 'Briefkopf.png';if(Test-Path -LiteralPath $logoPath -PathType Leaf){$logo=[Convert]::ToBase64String([IO.File]::ReadAllBytes($logoPath))}
+        $header=@();$headFile=Join-Path $script:ToolkitRoot 'Bericht-Kopf.txt';if(Test-Path -LiteralPath $headFile -PathType Leaf){$header=@([IO.File]::ReadAllLines($headFile,[Text.Encoding]::UTF8))}
+        $hwInfo=$null;try{$hwInfo=Get-ReportHardwareInfo}catch{}
+        $sessions=@($d.FinalSessions)
+        $html=New-FinalReportHtml -Customer $visit.Customer -Sessions $sessions -Hardware $hwInfo -ComputerName $(if($hwInfo){[string]$hwInfo.Computer}else{''}) -LogoBase64 $logo -HeaderLines $header -MadeWith ('WinLiveStick v{0}' -f $script:ToolkitVersion) -Remark $d.Remark
+        $file=Get-FinalReportPath -CustomerDir $d.CustomerDir -Customer $visit.Customer -Sessions $sessions
+        $existed=Test-Path -LiteralPath $file
+        [IO.File]::WriteAllText($file,$html,[Text.UTF8Encoding]::new($true))
+        try{[IO.File]::WriteAllText((Join-Path $script:SessionDir 'bericht_erstellt.txt'),[string]@(Get-SessionRecords).Count)}catch{}
+        Move-PersistentSessionToArchive 'berichtet'
+    }catch{$err=$_.Exception.Message;$file=$null}
+    if(-not $file){Complete-TwWizard -Status 'Abschlussbericht nicht erstellt' -Tone 'error' -Text 'Der Abschlussbericht konnte nicht gespeichert werden.' -Lines @(@{Text=[string]$err;Color='Red'});return}
+    $d.File=$file;$tw.Result=$true;$tw.LogPath=Split-Path -Parent $file;$tw.OpenLabel='Ordner öffnen'
+    $opened=Open-ReportFile -Path $file
+    $lines=@(@{Text=$(if($existed){'Fortgeschrieben'}else{'Gespeichert'});Bold=$true},@{Text=$file},@{Text=''},@{Text=('{0} Sitzung(en) · nur Kundenteil (Technik steht in den Einzelberichten)' -f @($d.FinalSessions).Count);Color='Muted'})
+    if($opened){$lines+=@{Text='Der Bericht wurde im Browser geöffnet. Drucken mit Strg+P.';Color='Blue'}}
+    Complete-TwWizard -Status 'Abschlussbericht erstellt' -Tone $(if($opened){'ok'}else{'warn'}) -Text 'Ein Bericht für den Kunden mit allen Sitzungen.' -Lines $lines -FollowUps @('OpenReport')
+}function Show-ReportCustomerPage {
     Show-TwLocalPage @{Kind='text';Title='Kunde / Auftrag';Nav='Kunde';Text='So steht der Kunde oben im Bericht (Name oder Auftragsnummer).';Value=[string]$script:Tw.Data.Customer;MaxLength=80;NextText='Weiter'} {param($value)
         $name=([string]$value).Trim();if(-not $name){$name='Kunde'}
         $script:Tw.Data.Customer=$name;Show-ReportRemarkPage
@@ -5194,7 +5691,7 @@ function Show-MainGui {
     $groups=@(
         [pscustomobject]@{Left=416;Top=40;Width=414;Ids=@('Diagnose','Backup')},
         [pscustomobject]@{Left=416;Top=214;Width=414;Ids=@('RestorePoint','SystemRestore')},
-        [pscustomobject]@{Left=850;Top=40;Width=400;Ids=@('RemoveUpdate','BootRepair','OfflineRepair')}
+        [pscustomobject]@{Left=850;Top=40;Width=400;Ids=@('RemoveUpdate','BootRepair','OfflineRepair','DisableDriver')}
     )
     foreach($group in $groups){
         $menuY=$group.Top+69
@@ -5213,7 +5710,7 @@ function Show-MainGui {
         }
     }
     # Karte "Empfehlung": Ergebnis der letzten Analyse + Knopf für den nächsten offenen Schritt.
-    $script:RecLabel=[Windows.Forms.Label]::new();$script:RecLabel.UseMnemonic=$false;$script:RecLabel.Location=[Drawing.Point]::new(868,312);$script:RecLabel.Size=[Drawing.Size]::new(366,120);$script:RecLabel.BackColor=[Drawing.Color]::Transparent;$script:RecLabel.ForeColor=[Drawing.Color]::White;$script:RecLabel.Font=New-UiFont 'Segoe UI Semibold' 10.5;$script:RecLabel.AutoEllipsis=$true;$form.Controls.Add($script:RecLabel)
+    $script:RecLabel=[Windows.Forms.Label]::new();$script:RecLabel.UseMnemonic=$false;$script:RecLabel.Location=[Drawing.Point]::new(868,345);$script:RecLabel.Size=[Drawing.Size]::new(366,95);$script:RecLabel.BackColor=[Drawing.Color]::Transparent;$script:RecLabel.ForeColor=[Drawing.Color]::White;$script:RecLabel.Font=New-UiFont 'Segoe UI Semibold' 10.5;$script:RecLabel.AutoEllipsis=$true;$form.Controls.Add($script:RecLabel)
     $script:RecButton=New-PillButton -Parent $form -Name 'btn_rec' -Text 'Starten' -Style 'green' -Icon 'play' -X 866 -Y 446 -Width 368 -Height 44
     $script:RecButton.Add_Click({
         if(-not $script:RecNextTask){return}

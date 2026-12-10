@@ -102,9 +102,15 @@ WinLiveStick\           Programmdateien für das PE-Medium (Programs\WinLiveStic
 System-Service-Kit\     Programmdateien für das laufende Windows
   Tools\Datenumzug\     Datenumzug (auch eigenständig nutzbar)
   Tools\…               Fremdprogramme – nicht enthalten, siehe WERKZEUGE.md
+USB-Sync\               Anleitung und Patchnotes zu USB-Sync (Sticks aktuell halten)
 docs\                   Anleitungen
 Werkzeuge-einrichten.ps1
 ```
+
+## USB-Sync – Sticks aktuell halten
+
+Zu den Toolkits gibt es das Hilfsprogramm **USB-Sync**: Es gleicht den Toolkit-Ordner automatisch auf angesteckte USB-Sticks ab,
+kopiert nur Neues und Geändertes und prüft die Kopie per SHA256. Anleitung und Änderungsverlauf: [USB-Sync/](USB-Sync/).
 
 ## Fehler melden / Mitmachen
 
