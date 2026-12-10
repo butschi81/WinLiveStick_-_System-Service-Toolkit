@@ -17,7 +17,7 @@
 $ErrorActionPreference = 'Stop'
 $script:LogPath = $LogPath
 # Versionsnummer des Kits (bei jeder Änderung erhöhen; Ordner auf dem Stick heißt 'System-Service-Kit V<Version>').
-$script:KitVersion = 'Beta 1.0'
+$script:KitVersion = '1.0 Beta'
 $script:WorkerMode = [bool]$Worker
 $script:Utf8NoBom = [Text.UTF8Encoding]::new($false)
 $script:TaskIssues = New-Object 'System.Collections.Generic.List[string]'
@@ -3074,7 +3074,7 @@ function New-RegistryBackupPoint {
     $customer = if ($CustomerName) { $CustomerName } else { '' }
     $info = @(
         "Erstellt=$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')", "Anlass=$Reason", "Windows=$($env:SystemDrive)\", "Seriennummer=$(Get-VolumeSerial $env:SystemDrive)",
-        "Build=$build", "Edition=$edition", "Kunde=$customer", "Geraet=$($env:COMPUTERNAME)", "Termin=$(if ($VisitDir) { $VisitDir } else { '' })", "Toolkit=System-Service-Kit $($script:KitVersion) (online)", "Dateien=$($saved -join ',')",
+        "Build=$build", "Edition=$edition", "Kunde=$customer", "Geraet=$($env:COMPUTERNAME)", "Termin=$(if ($VisitDir) { $VisitDir } else { '' })", "Toolkit=System-Service-Kit v$($script:KitVersion) (online)", "Dateien=$($saved -join ',')",
         "PendingXml=$([bool](Test-Path -LiteralPath (Join-Path $destination 'pending.xml')))", "AbgesicherterModus=$(Test-SafeMode)"
     )
     [IO.File]::WriteAllLines((Join-Path $destination 'info.txt'), [string[]]$info, [Text.UTF8Encoding]::new($true))
@@ -3965,7 +3965,7 @@ function Invoke-WlanProfiles {
 }
 
 function Invoke-WorkerTask {
-    Write-TaskLog ("System-Service-Kit {0} – Aufgabe {1}" -f $script:KitVersion, $TaskId)
+    Write-TaskLog ("System-Service-Kit v{0} – Aufgabe {1}" -f $script:KitVersion, $TaskId)
     try {
         switch ($TaskId) {
             'system_diagnosis' { Invoke-SystemDiagnosis }
@@ -4595,7 +4595,7 @@ function New-SessionReportHtml {
         }
         [void]$builder.AppendLine('</ol>')
     } else {[void]$builder.AppendLine('<p>Keine offenen Schritte. Für gezielte Empfehlungen vorher Systemdiagnose, Leistungsanalyse oder Startprobleme analysieren ausführen.</p>')}
-    [void]$builder.AppendLine(('<p class="fuss">Erstellt mit System-Service-Kit {0}</p></div>' -f $script:KitVersion))
+    [void]$builder.AppendLine(('<p class="fuss">Erstellt mit System-Service-Kit v{0}</p></div>' -f $script:KitVersion))
     [void]$builder.AppendLine('</body></html>'); return $builder.ToString()
 }
 function Save-SessionReport {
@@ -6210,7 +6210,7 @@ function Show-Manager {
 
     $form = [Windows.Forms.Form]::new()
     $script:MainForm = $form
-    $form.Text = "System-Service-Kit $($script:KitVersion)"
+    $form.Text = "System-Service-Kit v$($script:KitVersion)"
     # Entwurfsgröße 1280x860 (96 dpi). Vor dem Anzeigen wird alles einheitlich auf den Bildschirm skaliert (Set-FormScale).
     $form.StartPosition = 'Manual'
     $form.FormBorderStyle = 'FixedSingle'
@@ -6240,7 +6240,7 @@ function Show-Manager {
     $script:MenuItemState=@{}; $script:PillButtonState=@{}
 
     $versionLabel=[Windows.Forms.Label]::new(); $versionLabel.Name='version'; $versionLabel.Text=''; $versionLabel.Location=[Drawing.Point]::new(40,108); $versionLabel.Size=[Drawing.Size]::new(108,24); $versionLabel.BackColor=[Drawing.Color]::Transparent; $versionLabel.Font=[Drawing.Font]::new('Segoe UI Semibold',9)
-    $script:PillButtonState['version']=@{Style='glass';Icon='';Text=$script:KitVersion;Hover=$false}
+    $script:PillButtonState['version']=@{Style='glass';Icon='';Text=('Version {0}' -f $script:KitVersion);Hover=$false}
     $versionLabel.Add_Paint({param($sender,$e) Invoke-PillButtonPaint -Control $sender -Graphics $e.Graphics}); $form.Controls.Add($versionLabel)
 
     $script:OperationBox=[Windows.Forms.ComboBox]::new(); $script:OperationBox.DropDownStyle='DropDownList'

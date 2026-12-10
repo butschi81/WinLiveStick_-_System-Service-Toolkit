@@ -1,6 +1,6 @@
 ﻿# Änderungen
 
-## Beta 1.0 – WinLiveStick und System-Service-Kit (Dezember 2026) – erste öffentliche Beta
+## v1.0 Beta – WinLiveStick und System-Service-Kit (Dezember 2026) – erste öffentliche Beta
 
 Erste Veröffentlichung. Wesentliche Funktionen:
 

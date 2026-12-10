@@ -13,7 +13,7 @@ $script:ProgressLogPath=$ProgressLogPath
 $script:QuestionDir=$QuestionDir
 $script:GuiPid=$GuiPid
 $script:QuestionCounter=0
-$script:ToolkitVersion='Beta 1.0'
+$script:ToolkitVersion='1.0 Beta'
 $script:SelectedWimRevision=''
 $script:RobocopyFailures=$null
 # Sitzungsdaten fuer den Abschlussbericht: im RAM (X:), gelten fuer den ganzen PE-Start (auch nach Neustart des Toolkits).
@@ -1107,7 +1107,7 @@ function New-SessionReport {
         if($after.Count){[void]$sb.Append(("<p class=`"grund`">Nach der Analyse bereits ausgeführt: {0}.</p>" -f (& $h ((@($after | ForEach-Object {'{0} ({1})' -f $_.Title,$_.Status})) -join ', '))))}
     }elseif($warnings.Count){[void]$sb.Append('<ol class="plan">');foreach($w2 in $warnings){[void]$sb.Append(("<li>{0}</li>" -f (& $h $w2)))};[void]$sb.Append('</ol>')}
     else{[void]$sb.Append('<p>Keine weiteren Schritte erforderlich. Für eine gezielte Empfehlung vorher „Startproblem analysieren“ ausführen.</p>')}
-    [void]$sb.Append(("<p class=`"fuss`">Erstellt mit WinLiveStick {0}.</p></div></body></html>" -f $script:ToolkitVersion))
+    [void]$sb.Append(("<p class=`"fuss`">Erstellt mit WinLiveStick v{0}.</p></div></body></html>" -f $script:ToolkitVersion))
     [IO.File]::WriteAllText($file,$sb.ToString(),[Text.UTF8Encoding]::new($true))
     try{[IO.File]::WriteAllText((Join-Path $script:SessionDir 'bericht_erstellt.txt'),[string]$records.Count)}catch{}
     Move-PersistentSessionToArchive 'berichtet'
@@ -1349,7 +1349,7 @@ function Initialize-Log {
     $parent=Split-Path -Parent $Path
     if(-not (Test-Path -LiteralPath $parent -PathType Container)){New-Item -ItemType Directory -Path $parent -Force | Out-Null}
     if(Test-Path -LiteralPath $Path -PathType Leaf){[IO.File]::AppendAllText($Path,([Environment]::NewLine+'==================== neuer Lauf ===================='+[Environment]::NewLine),[Text.UTF8Encoding]::new($false))}
-    Add-ToolkitLog $Path ("{0} [WinLiveStick {1}]" -f $Description,$script:ToolkitVersion)
+    Add-ToolkitLog $Path ("{0} [WinLiveStick v{1}]" -f $Description,$script:ToolkitVersion)
 }
 
 function Invoke-RobocopyTree {
@@ -1783,7 +1783,7 @@ function Invoke-CustomerBackup {
         if($extra.Ignored.Count){Add-ToolkitLog $log ("Nicht gesichert (versteckt, System oder beginnt mit '.'): {0}" -f ($extra.Ignored -join ', '))}
         # Liste der installierten Programme auf den gesicherten Desktop (kommt beim Zurueckspielen auf den Desktop des neuen Kontos).
         try{
-            $programList=Get-InstalledProgramsText -WindowsRoot $source -ProfilePath $userProfile.FullName -ToolName ('WinLiveStick '+$script:ToolkitVersion)
+            $programList=Get-InstalledProgramsText -WindowsRoot $source -ProfilePath $userProfile.FullName -ToolName ('WinLiveStick v'+$script:ToolkitVersion)
             if($programList){
                 $listDir=Join-Path $profileDest 'Desktop';New-Item -ItemType Directory -Path $listDir -Force | Out-Null
                 [IO.File]::WriteAllText((Join-Path $listDir 'Installierte Programme (alter PC).txt'),$programList,(New-Object Text.UTF8Encoding($true)))
@@ -2749,7 +2749,7 @@ function New-OfflineRestorePoint {
         if(Test-Path -LiteralPath $pending -PathType Leaf){Copy-Item -LiteralPath $pending -Destination (Join-Path $dest 'pending.xml') -Force}
         $meta=@{}
         try{$md=Get-OfflineWindowsMetadata -WindowsRoot $WindowsRoot -LogPath $null;$meta=@{Build="$($md.Build).$($md.Revision)";Edition=$md.Edition}}catch{}
-        $info=@("Erstellt=$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')","Anlass=$Reason","Windows=$WindowsRoot","Seriennummer=$(Get-VolumeSerial $WindowsRoot)","Build=$($meta.Build)","Edition=$($meta.Edition)","Kunde=$($script:ReportCustomer)","Geraet=$(if($visit){$visit.Device})","Termin=$(if($visit){$visit.VisitRel})","Toolkit=WinLiveStick $($script:ToolkitVersion)","Dateien=$(($files | ForEach-Object Name) -join ',')","PendingXml=$([bool](Test-Path -LiteralPath (Join-Path $dest 'pending.xml')))")
+        $info=@("Erstellt=$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')","Anlass=$Reason","Windows=$WindowsRoot","Seriennummer=$(Get-VolumeSerial $WindowsRoot)","Build=$($meta.Build)","Edition=$($meta.Edition)","Kunde=$($script:ReportCustomer)","Geraet=$(if($visit){$visit.Device})","Termin=$(if($visit){$visit.VisitRel})","Toolkit=$($script:ToolkitVersion)","Dateien=$(($files | ForEach-Object Name) -join ',')","PendingXml=$([bool](Test-Path -LiteralPath (Join-Path $dest 'pending.xml')))")
         [IO.File]::WriteAllLines((Join-Path $dest 'info.txt'),[string[]]$info,[Text.UTF8Encoding]::new($true))
         Add-ToolkitLog $LogPath ("Offline-Sicherungspunkt angelegt: {0} ({1} Dateien, {2:N0} MB, Größen geprüft)" -f $dest,$files.Count,($size/1MB))
         return $dest
@@ -3554,7 +3554,7 @@ function Invoke-StartupDiagnosis {
         if($backupHint){$text+="`r`n`r`n"+$backupHint}
         [IO.File]::WriteAllText($recFile,([pscustomobject]@{TaskId=$(if($first){[string]$first.TaskId}else{''});Title=$(if($first){[string]$first.Title}else{[string]$top.Title});Text=$text;BackupFirst=[bool]$backupHint;Created=(Get-Date).ToString('yyyy-MM-dd HH:mm:ss',[Globalization.CultureInfo]::InvariantCulture);All=$all} | ConvertTo-Json -Compress -Depth 4),[Text.UTF8Encoding]::new($false))
         # Befunde als eigene Datei (zum Weitergeben/Auswerten)
-        [IO.File]::WriteAllLines((Join-Path $logDir 'WinRE_Diagnose_Befunde.txt'),[string[]](@("Startproblem-Analyse $root  [WinLiveStick $($script:ToolkitVersion)]  $(Get-Date -Format 'dd.MM.yyyy HH:mm')",'','BEFUNDE:')+@($facts | ForEach-Object {"- $_"})+@('','EMPFEHLUNGEN:')+@($sorted | ForEach-Object {"- $($_.Title): $($_.Reason)"})),[Text.UTF8Encoding]::new($true))
+        [IO.File]::WriteAllLines((Join-Path $logDir 'WinRE_Diagnose_Befunde.txt'),[string[]](@("Startproblem-Analyse $root  [WinLiveStick v$($script:ToolkitVersion)]  $(Get-Date -Format 'dd.MM.yyyy HH:mm')",'','BEFUNDE:')+@($facts | ForEach-Object {"- $_"})+@('','EMPFEHLUNGEN:')+@($sorted | ForEach-Object {"- $($_.Title): $($_.Reason)"})),[Text.UTF8Encoding]::new($true))
     }catch{
         Add-ToolkitLog $log ("FEHLER: {0}" -f $_.Exception.Message);throw
     }finally{
@@ -5175,7 +5175,7 @@ function Show-MainGui {
     [Windows.Forms.Application]::EnableVisualStyles()
     $script:DialogScale=Get-DisplayScale
     $form=[Windows.Forms.Form]::new();$script:MainForm=$form
-    $form.Text="WinLiveStick $($script:ToolkitVersion)"
+    $form.Text="WinLiveStick v$($script:ToolkitVersion)"
     # Entwurfsgröße 1280x660 (96 dpi); vor dem Anzeigen wird alles einheitlich auf den Bildschirm skaliert.
     $form.StartPosition='CenterScreen';$form.FormBorderStyle='FixedSingle';$form.MaximizeBox=$false
     $form.ClientSize=[Drawing.Size]::new(1280,660);$form.Font=New-UiFont 'Segoe UI' 9;$form.BackColor=[Drawing.Color]::FromArgb(20,80,170)
@@ -5187,7 +5187,7 @@ function Show-MainGui {
     $script:MenuItemState=@{};$script:PillButtonState=@{}
 
     $version=[Windows.Forms.Label]::new();$version.Name='version';$version.Text='';$version.Location=[Drawing.Point]::new(40,118);$version.Size=[Drawing.Size]::new(108,24);$version.BackColor=[Drawing.Color]::Transparent;$version.Font=New-UiFont 'Segoe UI Semibold' 9
-    $script:PillButtonState['version']=@{Style='glass';Icon='';Text=$script:ToolkitVersion;Hover=$false}
+    $script:PillButtonState['version']=@{Style='glass';Icon='';Text=('Version {0}' -f $script:ToolkitVersion);Hover=$false}
     $version.Add_Paint({param($sender,$e) Invoke-PillButtonPaint -Control $sender -Graphics $e.Graphics});$form.Controls.Add($version)
 
     # Karten (müssen zum Hintergrundbild passen): Einträge ab Kartenoberkante+69, Höhe 31, Abstand 33, links +15.

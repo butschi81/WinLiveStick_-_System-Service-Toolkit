@@ -1,0 +1,72 @@
+USB-Sync – Kurzanleitung
+========================
+
+Was macht das Programm?
+  USB-Sync kopiert einen Ordner von deinem PC (z. B. dein Toolkit) auf USB-Sticks
+  und prüft danach, ob die Kopie fehlerfrei ist. Bei jedem weiteren Mal werden nur
+  neue und geänderte Dateien übertragen.
+
+Installation
+  Keine. Einfach USB-Sync.exe starten. Das Programm legt neben sich einen Ordner
+  "data" an – darin stehen deine Einstellungen. Diesen Ordner nicht löschen.
+
+
+1. ERSTER START
+   Es öffnet sich ein Assistent:
+   - Auf "Wählen ..." klicken und den Ordner aussuchen, der auf die Sticks soll.
+   - Zielordner auf dem Stick prüfen (Vorschlag: Tools\...) und
+     "Aufgabe anlegen" klicken.
+
+   Tipp: Heißt dein Ordner z. B. "MeinToolkit V1.2", nimmt USB-Sync später
+   automatisch immer die neueste Version (V1.3, V1.4 ...).
+
+2. STICK ANSTECKEN
+   - Der Stick erscheint nach ein paar Sekunden von selbst.
+   - Beim ersten Mal kommt die Frage, ob der Stick dauerhaft gespeichert werden
+     soll. "Dauerhaft speichern" = er wird künftig wiedererkannt.
+
+3. ABGLEICHEN
+   - Sticks mit Haken werden abgeglichen.
+   - Auf "Abgleich starten" klicken und warten, bis "Fertig" erscheint.
+   - Grün = alles in Ordnung. Rot = Problem, Details stehen im Feld "Ablauf".
+   - Den Stick erst abziehen, wenn der Abgleich fertig ist.
+
+
+Was bedeuten die Anzeigen auf einem Stick?
+  aktuell                   Stick ist auf dem neuesten Stand, nichts zu tun.
+  Aktualisierung nötig      Es gibt Neues – Abgleich starten.
+  Stick hat neuere Version  Auf dem Stick liegt eine NEUERE Version als auf dem PC.
+                            Der Stick ist deshalb nicht angehakt (Schutz).
+  Problem – siehe unten     z. B. zu wenig Platz. Es wird nichts kopiert.
+  nicht nutzbar             Stick ist nicht formatiert. In Windows formatieren
+                            (Rechtsklick auf das Laufwerk -> Formatieren, exFAT
+                            oder NTFS), danach erscheint er normal.
+
+Wird auf dem Stick etwas gelöscht?
+  Nur Dateien, die USB-Sync selbst dorthin kopiert hat und die es in deinem
+  Ordner nicht mehr gibt (damit sich nichts ansammelt).
+  Deine eigenen Dateien auf dem Stick bleiben immer erhalten.
+  Wer gar nichts löschen möchte: Aufgabe bearbeiten ->
+  "Veraltete Dateien" auf "Nie etwas löschen" stellen.
+
+Weitere Aufgaben
+  Links unter "Aufgaben" kannst du weitere Ordner hinzufügen, bearbeiten oder
+  entfernen. Mit dem Haken davor schaltest du eine Aufgabe an oder aus.
+  "Lokales Ziel (PC)" kopiert einen Ordner in einen anderen Ordner auf dem PC –
+  das läuft bei jedem Abgleich mit, auch ohne Stick.
+
+Stick mit mehreren Partitionen (z. B. PE + Daten)
+  Aufgabe bearbeiten -> "Partition" auf "Nur die Partition, auf der ein
+  bestimmter Ordner liegt" stellen und den Erkennungsordner eintragen, z. B.:
+    WinLiveStick       -> Programs\WinLiveStick
+    Toolkits (Ablage)  -> TOOLS Sicherung nicht löschen!!!
+  Bei neuen, leeren Sticks für die Ablage "Partition mit dem meisten freien
+  Platz nehmen" wählen (die PE-Partition wird dabei nie genommen).
+  Jede Partition bekommt dann nur ihre Aufgaben.
+
+Stick vergessen
+  Auf der Stick-Karte auf "Vergessen" klicken.
+
+Bei Problemen
+  "Protokoll öffnen" zeigt genau, was passiert ist.
+  Die Protokolle liegen auch im Ordner data\logs neben der exe.
