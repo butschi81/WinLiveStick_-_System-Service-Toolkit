@@ -1,5 +1,7 @@
 # USB-Sync
 
+**USB-Sync gehört zum Toolkit aus System-Service-Kit und WinLiveStick** und dient dazu, die Service-Sticks bei neuen Versionen beider Werkzeuge zu aktualisieren. Übersicht: [Flyer USB-Sync.pdf](../Flyer%20USB-Sync.pdf).
+
 Gleicht einen Ordner (z. B. ein Toolkit) automatisch auf angesteckte USB-Sticks ab und prüft die Kopie per SHA256.
 Portabel: eine einzelne `USB-Sync.exe`, nichts muss installiert werden. Alle Einstellungen liegen im Ordner `data` neben der exe
 (ist der Ort nicht beschreibbar, wird `%APPDATA%\USB-Sync` genutzt). Der erste Start dauert einige Sekunden (die exe entpackt sich selbst).
