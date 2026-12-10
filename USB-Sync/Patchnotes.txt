@@ -1,0 +1,59 @@
+USB-Sync - Patchnotes
+
+V2.01 (10.12.2026)  Versionsvergleich nach dem eigenen Versionsschema
+  Fehlerbehebungen
+  - Die Nachkommastelle zählt jetzt wie eine Dezimalzahl: 1.1 -> 1.11 -> 1.12 … 2.09 -> 2.1 (= 2.10) -> 2.11.
+    Bisher galt V2.1 als älter als V2.09 – beim Sprung auf x.1 wäre der falsche Ordner als "neueste Version"
+    genommen bzw. der Stick fälschlich als "neuer" gemeldet worden. Betrifft Quellsuche, Ablageordner und Umbenennen.
+
+V2.00 (10.12.2026)  Ziel-Partition je Aufgabe (Sticks mit PE- und Datenpartition)
+  - Neu bei Ordner- und Versionsaufgaben: "Partition" = jede angehakte Partition (wie bisher) oder nur die Partition,
+    auf der ein Erkennungsordner liegt (z. B. Programs\WinLiveStick bzw. TOOLS Sicherung nicht löschen!!!).
+  - Hat keine Partition den Ordner: Stick auslassen oder Partition mit dem meisten freien Platz nehmen
+    (Partitionen mit dem Erkennungsordner einer anderen Aufgabe – z. B. PE – werden dabei nie gewählt).
+  - Die Zuordnung betrachtet immer alle Partitionen desselben Sticks; Stick-Karten zeigen nur die Aufgaben
+    ihrer Partition, Partitionen ohne Aufgabe sind nicht vorausgewählt.
+  - Bestehende Aufgaben laufen unverändert auf jeder Partition.
+  - Aufgabenliste übersichtlicher: "1. Aufgabe: Name" mit Partition, Quelle und Ziel je Aufgabe.
+  - Nach dem Anlegen einer Aufgabe kommt die Frage "Soll eine weitere Aufgabe erstellt werden?" (Ja/Nein).
+  Fehlerbehebungen
+  - Versionen werden so angezeigt, wie sie im Ordnernamen stehen (V2.03 statt v2.3).
+
+V1.05 (10.12.2026)  Neue/leere Sticks robuster
+  - Vorabprüfung vor dem Kopieren: genug freier Platz? Dateien > 4 GB auf FAT32? Bei Problemen wird nichts kopiert,
+    der Grund steht schon vor dem Start auf der Stick-Karte (Stick ist dann nicht vorausgewählt).
+  - Bricht ein Abgleich mit Fehler ab (Stick abgezogen, voll …), werden die bis dahin kopierten Dateien trotzdem im
+    Manifest vermerkt und später korrekt verfolgt/aufgeräumt.
+  - Unformatierte Sticks und Sticks ohne Partition werden als Hinweiskarte angezeigt (mit Anleitung zum Formatieren);
+    sie werden auch erkannt, wenn sie keinen Laufwerksbuchstaben haben. USB-Sync formatiert selbst nie.
+
+V1.04 (10.12.2026)  Veraltete Toolkit-Dateien sammeln sich nicht mehr an
+  - Dateien, die in einer neuen Toolkit-Version entfallen sind, werden auf dem Ziel entfernt – nur wenn USB-Sync sie selbst
+    kopiert hat und sie dort unverändert sind (Manifest .usbsync-manifest.json, versteckt, im Zielordner).
+  - Eigene Dateien, auf dem Ziel geänderte Dateien und geschützte Ordner (z. B. Protokolle) bleiben immer erhalten.
+  - Leer gewordene, veraltete Unterordner werden mit entfernt.
+  - Neue Einstellung je Aufgabe "Veraltete Dateien": entfernen (Standard) oder "Nie etwas löschen".
+  - Praxistest auf NTFS- und FAT32-Stick bestanden.
+
+V1.03 (10.12.2026)  Synchronisation ohne Löschen
+  - Modus "Spiegeln" entfernt (samt Löschcode): Es werden nur neue/geänderte Dateien kopiert, im Ziel wird NIE etwas gelöscht.
+  - Feld "Ordner, die unangetastet bleiben" heißt jetzt "Ordner, die nicht kopiert werden".
+  - Alte Einstellungen mit "mode" werden ohne Fehler weiter gelesen (Wert wird ignoriert).
+
+V1.02 (10.12.2026)  Nur noch eine einzelne USB-Sync.exe (kein Programmordner mehr)
+  - Neuer Aufgabentyp "Lokales Ziel (PC)": gleicht einen Ordner (optional den neuesten Versionsordner) auf einen Ordner am PC ab,
+    z. B. eine Build-Ausgabe. Läuft einmal je Abgleich, auch ohne Stick ("Nur lokale Ziele abgleichen").
+  - Icon der exe und des Fensters: das Icon des ursprünglichen Skripts.
+
+V1.01 (10.12.2026)  Fix nach Stick-Test
+  - Hash-Prüfung "alle Dateien": Weicht der Inhalt ab, obwohl Größe und Zeit gleich aussahen, wird die Datei neu kopiert und erneut geprüft.
+  - Praxistest auf NTFS- und FAT32-Stick bestanden (Kopieren, Spiegeln, Protokolle erhalten, Umbenennen auf neue Version, Neuer-Stick-Erkennung).
+
+V1.00 (10.12.2026)  Erste Python-Version (Neuaufbau des PowerShell-Skripts USB-Sync.ps1)
+  - Portabel: keine festen Pfade und keine eingebauten Sticks. Einstellungen und Protokolle liegen in "data" neben dem Programm.
+  - Einrichtungsassistent beim ersten Start: fragt den Ordner des Toolkits ab (Versionsordner "Name V1.2" werden erkannt).
+  - Neuer Stick: beim ersten Anstecken Frage, ob er dauerhaft gespeichert werden soll (einmal pro Stick, nicht pro Partition).
+  - Aufgabentypen: "Ordner abgleichen" und "Versionsordner abgleichen" (neuester Ordner, Umbenennen auf dem Stick). Erweiterbar.
+  - Abgleich ohne robocopy (Spiegeln/Aktualisieren, geschützte Unterordner, SHA256-Prüfung), Abbruch moeglich.
+  - Schutz: Stick mit neuerer Version wird nur nach Rueckfrage ueberschrieben; Ziel nie das Laufwerks-Hauptverzeichnis.
+  - Entfallen gegenueber dem Skript: PhoenixPE-Build-Ziel und Pruefsummen.txt-Erzeugung (spezifisch fuer WinLiveStick), Alt-Versionszaehlung.

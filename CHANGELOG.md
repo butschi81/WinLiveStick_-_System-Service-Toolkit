@@ -1,5 +1,28 @@
 ﻿# Änderungen
 
+## WinLiveStick 1.13 Beta und System-Service-Kit 2.03 Beta (Dezember 2026)
+
+Die ausführlichen Änderungen stehen in den `Patchnotes.txt` der beiden Programme.
+
+**System-Service-Kit 2.03 Beta**
+- Neue Aufgabe **Netzwerk prüfen und zurücksetzen**: Prüfung (Adapter, DNS, MTU, Proxy, Winsock, Filtertreiber, hosts-Datei,
+  Uhrzeit, PCIe-Hardwarefehler am Netzwerkadapter) und Problembehandlung mit Wiederherstellungspunkt und Kontrolle danach.
+- Sitzung fortsetzen: Der Sitzungsstand wird laufend gespeichert und nach Abbruch oder Neustart angeboten.
+- Abschlussbericht über alle Sitzungen eines Kunden; neuer Abschnitt **Hauptursache** bei bekanntem Problemtreiber.
+- Systemdiagnose und Routine-Wartung hängen nicht mehr scheinbar (Hinweis auf laufende Windows-Wartung, Zeitlimits, Meldung bei
+  fehlender Ausgabe).
+- Kundennamen mit Komma, Klammern oder & werden bei der Datensicherung akzeptiert.
+
+**WinLiveStick 1.13 Beta**
+- Abschlussbericht über alle Sitzungen, Wiederherstellung der Empfehlung nach einem Neustart des Sticks, Abschnitt **Hauptursache**.
+- „Problemtreiber deaktivieren“ schreibt einen verständlichen Kundenbefund mit konkreter Empfehlung.
+- Offline-Reparatur: Einbinden des Windows-Abbilds funktioniert auch, wenn die Stick-Datenpartition ein Wechseldatenträger ist.
+- Kundenname mit Komma bricht die Datensicherung nicht mehr ab; genauere Berichte (Startbefund, CHKDSK, DISM).
+
+**Neu im Repository**
+- `USB-Sync/`: Anleitung, Patchnotes und Beschreibung von USB-Sync (gleicht Toolkits auf USB-Sticks ab und prüft die Kopie).
+- Flyer und Übersicht auf den neuen Stand gebracht.
+
 ## v1.0 Beta – WinLiveStick und System-Service-Kit (Dezember 2026) – erste öffentliche Beta
 
 Erste Veröffentlichung. Wesentliche Funktionen:

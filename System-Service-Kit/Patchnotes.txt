@@ -1,0 +1,73 @@
+﻿System-Service-Kit – Patchnotes
+================================
+Versionsschema: Fehlerbehebungen/kleine Änderungen +0.01 (1.11, 1.12 …), neue Aufgaben/größere Änderungen = nächste
+Hauptversion (2.00, 3.00 …). Neueste Version oben.
+
+v2.03 (10.12.2026)
+------------------
+Neu / geändert
+- Kundenberichte (Einzel- und Abschlussbericht): neuer Abschnitt 'Hauptursache' mit bekanntem Problemtreiber (z. B. PxHlpa64.sys)
+  und Stand: behoben (abgeschaltet / vollständig entfernt) oder noch nicht behoben.
+- Systemdiagnose/Leistungsanalyse vergleichen die Zusatzsoftware mit der letzten Prüfung des Kunden: entfernte Programme werden
+  protokolliert ('Zusatzsoftware seit der Prüfung vom … entfernt') und im Kundenbericht als Befund genannt.
+- Abschlussbericht: Lief dieselbe Prüfung später erneut, gelten nur deren Befunde und Empfehlungen (z. B. Systemdateien inzwischen
+  sauber, Treiber installiert). 'Weitere Hinweise' zur Zusatzsoftware nur noch nach dem Stand der letzten Prüfung.
+- Problemtreiber: abgeschalteter bzw. von Hand gelöschter Treiber wird mit Stand protokolliert; verbliebener Dienst-Eintrag ->
+  Empfehlung 'sc.exe delete'. Starttreiber-Meldungen (7026) für inzwischen entfernte Dienste führen zu keiner Empfehlung mehr.
+Fehlerbehebungen
+- Startprobleme analysieren: Ist das Startreparatur-Protokoll überholt (Windows startet wieder normal), galt ein neu installiertes
+  Update fälschlich als 'nur wieder aktiv geworden' (Empfehlungen 'Kein weiteres Update entfernen' und 'Systemwiederherstellung').
+- Startprobleme analysieren: Kernel-Power 41 und Ereignis 6008 desselben Vorfalls wurden doppelt gezählt ('3 unerwartete
+  Abschaltungen'); Abschaltungen im Energiesparen zählen nicht. Kundenbefund nicht mehr fälschlich 'mit Bluescreens abgestürzt'.
+v2.02 (10.12.2026)
+------------------
+Fehlerbehebungen
+- Systemdiagnose/Routine-Wartung hing scheinbar (ein Kundengerät: Update-Liste 7 min, SFC /verifyonly 24 min ohne Ausgabe), weil Windows
+  im Hintergrund noch Updates verarbeitete. Jetzt: Hinweis 'Windows-Wartung' vorab (TiWorker aktiv, Neustart ausstehend), Update-
+  Liste mit 60 s Zeitlimit, bei allen Windows-Befehlen alle 3 min 'läuft seit … Minuten ohne neue Ausgabe' mit Grund im Protokoll,
+  SFC /verifyonly wird nach 15 min ohne Ausgabe beendet (Empfehlung: neu starten, Updates abschließen, Diagnose wiederholen).
+- Abschlussbericht: Datensicherung, die vor dem Kopieren endete, steht als 'Keine Sicherung angelegt' statt 'Nicht erfolgreich'.
+- Abschlussbericht (Kundenbericht): kein Hinweis mehr auf die Einzelberichte im Kundenordner.
+- Datensicherung: Kundenname darf Komma, Klammern, & usw. enthalten; nur in Ordnernamen verbotene Zeichen werden abgelehnt/ersetzt.
+v2.01 (10.12.2026)
+------------------
+Neu / geändert
+- Netzwerk prüfen: korrigierte PCIe-Hardwarefehler (WHEA 17, 30 Tage) werden dem Gerät zugeordnet (Name, Bus:Gerät:Funktion,
+  angeschlossene Geräte). Betreffen sie den Netzwerkadapter selbst oder seinen eigenen PCIe-Anschluss, gibt es einen Befund und die
+  Empfehlung 'Hardwarefehler am Netzwerkadapter' (Treiber/BIOS, PCIe-Energiesparen aus, andere Verbindung testen) mit Kundentext und
+  Techniker-Schritten. Teilt sich der Anschluss mehrere Geräte (z. B. AMD-Switchports), wird das nur als 'nicht eindeutig' protokolliert.
+  Anlass: ein Kundengerät (90x WHEA 17, Downloads scheitern mit 0x80072EFD).
+
+v2.00 (10.12.2026)
+------------------
+Neu
+- Aufgabe 'Netzwerk prüfen und zurücksetzen' (Karte Analyse & Optimierung). Anlass: Webseiten laufen in eine
+  Zeitüberschreitung, Google geht aber.
+  Prüfung (ändert nichts): aktiver Adapter (IP, Gateway, DNS, MTU), Router-Ping, sechs Test-Webseiten mit DNS,
+  Verbindungsaufbau (TCP 443) und HTTPS-Abruf bis 64 KB, DNS-Gegenprobe über 1.1.1.1, Pfad-MTU (Ping mit 'nicht
+  fragmentieren'), IPv6, Uhrzeit gegen Internetzeit, Proxy/PAC/WinHTTP, hosts-Datei, Winsock-Katalog (fremde bzw.
+  fehlende Einträge), Netzwerk-Filtertreiber von Virenscannern (Rest nach Deinstallation?), fremde Adapter-Filter,
+  VPN-Adapter, Firewall-Sperre ausgehend, TCP-Autotuning.
+  Problembehandlung (Auswahl, Auffälliges vorgewählt): DNS-Cache leeren, MTU auf gemessene Pfad-MTU, Proxy entfernen,
+  hosts-Datei auf Standard (mit Sicherung), Winsock zurücksetzen, Adapter-Filter deaktivieren (umkehrbar),
+  TCP-Autotuning auf Standard, Adapter neu starten, TCP/IP zurücksetzen. Vorher Wiederherstellungspunkt, danach
+  automatische Kontrolle (vorher/nachher erreichbare Seiten).
+- Bericht: Prüfergebnis, durchgeführte Behebung und Empfehlungen (Kundenseite verständlich, Technikerteil mit
+  Schritt-für-Schritt-Anleitung); Empfehlungen erscheinen auch in 'Empfohlene Schritte'.
+v1.11 (09.12.2026)
+------------------
+Neu / geändert
+- Sitzungsstand wird laufend gespeichert (Kit-Sitzung.json im Sitzungsordner): erledigte Aufgaben, empfohlene Schritte
+  samt Haken, Vorher-Werte. Speichern bei jeder Änderung (Aufgabe gestartet/beendet, Haken, Bericht, Kundenwechsel) und
+  zusätzlich sekündliche Prüfung.
+- Beim Start: 'Sitzung fortsetzen?', wenn das Kit nicht regulär beendet wurde (z. B. AdwCleaner, Neustart) oder für die
+  letzte Sitzung auf diesem PC noch kein Bericht erstellt wurde (innerhalb von 48 Stunden).
+- Hinweis in der Statuszeile beim Start von AdwCleaner (schließt beim Bereinigen alle Programme).
+- Berichte: Knopf 'Berichte' bietet Einzelbericht (diese Sitzung, Kunde + Technik) oder Abschlussbericht (alle Sitzungen
+  des Kunden chronologisch, Service-Stick + Service-Kit, nur Kundenteil; gleicher Fall wird fortgeschrieben).
+- Kundenauswahl als Liste der bekannten Kunden (wie beim Service-Stick).
+
+Fehlerbehebungen
+- AdwCleaner hat das Kit geschlossen -> erledigte Aufgaben, empfohlene Schritte und Haken gingen verloren. Behoben (s. o.).
+- Abschlussbericht: doppelte Befunde (Problemtreiber, Zusatzsoftware), veraltete Empfehlung 'PC normal starten' und
+  DISM-Empfehlung trotz späterer erfolgreicher Reparatur im Kit entfernt.
