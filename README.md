@@ -7,6 +7,8 @@ Zwei deutschsprachige Werkzeuge für den PC-Service – entstanden aus dem Werks
 - **System-Service-Kit** – das Gegenstück für das **laufende Windows**: Diagnose, Leistungsanalyse, Reparatur, Bereinigung,
   Treiber, Datensicherung und Datenumzug.
 
+Dazu gehört **USB-Sync**: Es hält die Service-Sticks bei neuen Versionen beider Werkzeuge aktuell (siehe [USB-Sync](#usb-sync--sticks-aktuell-halten)).
+
 Beide erstellen am Ende einen **Abschlussbericht (HTML)** mit einer verständlichen Seite für den Kunden und einem Technikerteil.
 
 ## Wofür eignet sich das?
@@ -109,8 +111,12 @@ Werkzeuge-einrichten.ps1
 
 ## USB-Sync – Sticks aktuell halten
 
-Zu den Toolkits gibt es das Hilfsprogramm **USB-Sync**: Es gleicht den Toolkit-Ordner automatisch auf angesteckte USB-Sticks ab,
-kopiert nur Neues und Geändertes und prüft die Kopie per SHA256. Anleitung und Änderungsverlauf: [USB-Sync/](USB-Sync/).
+**USB-Sync gehört zum gesamten Toolkit** und dient dazu, die Sticks bei neuen Versionen von System-Service-Kit und WinLiveStick
+zu aktualisieren: Es gleicht den Toolkit-Ordner automatisch auf angesteckte USB-Sticks ab, kopiert nur Neues und Geändertes und
+prüft die Kopie per SHA256. Anleitung und Änderungsverlauf: [USB-Sync/](USB-Sync/). Übersicht als Flyer zum Drucken:
+[Flyer USB-Sync.pdf](Flyer%20USB-Sync.pdf).
+
+![Flyer USB-Sync](docs/flyer/flyer-usb-sync.png)
 
 ## Fehler melden / Mitmachen
 
