@@ -3,6 +3,45 @@
 Versionsschema: Fehlerbehebungen/kleine Änderungen +0.01 (1.11, 1.12 …), neue Aufgaben/größere Änderungen = nächste
 Hauptversion (2.00, 3.00 …). Neueste Version oben.
 
+v2.05 (18.12.2026)
+------------------
+Neu / geändert (übernommen aus dem Python-Kit 2.1)
+- Programme aktualisieren (winget): auch Programme, deren installierte Version winget nicht erkennt (Kennzeichen
+  'Version unbekannt', abgewählt). Danach stehen Programme, die winget nicht kennt und die sich nicht selbst aktualisieren,
+  im Protokoll und als Empfehlung (Ausnahmen: Liste $script:SelfUpdatingPrograms, Spiele von Steam/Epic/Ubisoft/EA/GOG/
+  Battle.net, Microsoft-Apps wie Copilot/Fotos).
+- Programme mit Leerzeichen in der winget-Kennung (z. B. Photoshop CS2, Macrium Reflect) werden mit erfasst; Spalten der
+  winget-Tabelle werden über die Überschrift zugeordnet (bei 'winget list' fehlt die Spalte 'Verfügbar' oft).
+- Neuer Menüpunkt 'Weitere Tools' (Karte Tools & Konten): Programme, die zusätzlich in den Tools-Ordner gelegt werden (eine
+  exe oder ein Ordner je Programm), erkennt das Kit beim Start selbst. Falsches Programm im Ordner -> Start.txt (1. Zeile =
+  exe, 2. Zeile = Anzeigename). Die Einträge der Karte rücken dafür etwas enger zusammen.
+- Bericht mit QR-Code auf Russisch: Ist ein russisches Windows installiert (Anzeige- oder Installationssprache), steht
+  oben rechts im Kundenteil (Einzel- und Abschlussbericht) ein QR-Code. Mit der Handykamera gescannt zeigt er den
+  Kundenteil auf Russisch (Befunde, Arbeiten, Empfehlungen, Hinweise) – ohne Internet, der Text steht im Code selbst.
+  Übersetzung und QR-Erzeugung: GUI-Assets\bericht-qr-ru.js (gleiche Datei wie im Python-Kit); unbekannte Sätze bleiben
+  deutsch. Ist der Text zu lang, wird zuerst die Liste der erledigten Arbeiten gekürzt.
+- Leere Sitzungen: Wird eine Sitzung ohne erledigte Aufgaben geschlossen (Kundenwechsel, Programmende), entfernt das Kit
+  ihren Ordner wieder vom Stick – sonst blieben leere Ordner zurück. Den Kundenordner nur, wenn er danach leer ist.
+  Liegt im Sitzungsordner irgendeine Datei (z. B. ein Bericht), bleibt alles stehen.
+Fehlerbehebungen (Anlass: Kundenbericht 18.12.2026)
+- Bericht: Ergebnis des CPU-Belastungstests als Satz im Kundenteil (bestanden / Fehler / nur kurz getestet); Akku-
+  Restkapazität im Technikerteil, 70–84 % als Hinweis 'normale Alterung'; '0 Ladezyklen' wird nicht mehr angezeigt.
+- Treiber prüfen: fehlgeschlagene Treiberpakete der Xbox-App/Gaming Services gelten als harmlos (kein Befund mehr);
+  Anzahl in der Empfehlung passt zur Liste.
+- Kundenname mit gemischt lateinischen/kyrillischen Buchstaben (russische Tastatur) wird vereinheitlicht -> kein
+  zweiter Ordner für denselben Kunden.
+v2.04 (14.12.2026)
+------------------
+Neu / geändert (Anlass: Techniker-News 14.12.2026)
+- Systemdiagnose: Supportende der Windows-11-Version je Edition (Tabelle $script:WindowsServicingEnd, Stick + Kit identisch).
+  Abgelaufen (z. B. 24H2 Home/Pro seit 13.10.2026) -> Empfehlung 'Windows-Version ohne Sicherheitsupdates' mit Kundentext;
+  60 Tage vorher Hinweis 'Windows-Version: Supportende'.
+- Systemdiagnose: fehlgeschlagene Installationen kumulativer bzw. Sicherheitsupdates der letzten 30 Tage (Update-Verlauf von
+  Windows Update, eigener Prozess mit 60-s-Zeitlimit; danach doch installierte Updates zählen nicht) mit Fehlercode -> Empfehlung 'Windows-Update lässt sich nicht
+  installieren'. Bekannte Microsoft-Probleme aus $script:KnownUpdateInstallIssues: KB5135566 mit 0x800f081f/0x800f0989/0x800f0993
+  (bestätigt 11.12.2026, wird untersucht; Hinweis, wenn die Vorschau KB5127936 installiert war).
+- PxHlpa64.sys: Problemtext und Schritte nennen jetzt das korrigierende Update KB5135566 (08.12.2026) und das Recovery-Update
+  KB5143112.
 v2.03 (10.12.2026)
 ------------------
 Neu / geändert
@@ -22,7 +61,7 @@ Fehlerbehebungen
 v2.02 (10.12.2026)
 ------------------
 Fehlerbehebungen
-- Systemdiagnose/Routine-Wartung hing scheinbar (ein Kundengerät: Update-Liste 7 min, SFC /verifyonly 24 min ohne Ausgabe), weil Windows
+- Systemdiagnose/Routine-Wartung hing scheinbar (z. B. Update-Liste 7 min, SFC /verifyonly 24 min ohne Ausgabe), weil Windows
   im Hintergrund noch Updates verarbeitete. Jetzt: Hinweis 'Windows-Wartung' vorab (TiWorker aktiv, Neustart ausstehend), Update-
   Liste mit 60 s Zeitlimit, bei allen Windows-Befehlen alle 3 min 'läuft seit … Minuten ohne neue Ausgabe' mit Grund im Protokoll,
   SFC /verifyonly wird nach 15 min ohne Ausgabe beendet (Empfehlung: neu starten, Updates abschließen, Diagnose wiederholen).
@@ -36,7 +75,7 @@ Neu / geändert
   angeschlossene Geräte). Betreffen sie den Netzwerkadapter selbst oder seinen eigenen PCIe-Anschluss, gibt es einen Befund und die
   Empfehlung 'Hardwarefehler am Netzwerkadapter' (Treiber/BIOS, PCIe-Energiesparen aus, andere Verbindung testen) mit Kundentext und
   Techniker-Schritten. Teilt sich der Anschluss mehrere Geräte (z. B. AMD-Switchports), wird das nur als 'nicht eindeutig' protokolliert.
-  Anlass: ein Kundengerät (90x WHEA 17, Downloads scheitern mit 0x80072EFD).
+  Anlass: (90x WHEA 17, Downloads scheitern mit 0x80072EFD).
 
 v2.00 (10.12.2026)
 ------------------

@@ -1,4 +1,4 @@
-﻿WinLiveStick – PE-Anwendungspaket (Version 1.13 Beta)
+﻿WinLiveStick – PE-Anwendungspaket (Version 1.15 Beta)
 
 Versionszählung: Ab 08.12.2026 neu mit v1.0 (wie die öffentliche Ausgabe). Angaben wie 'ab 1.22' bzw. 'ab 2.28' in diesem
 Text beziehen sich auf die frühere interne Zählung (System-Service-Kit bis 1.37, WinLiveStick bis 2.28).
@@ -29,6 +29,13 @@ Menüpunkte:
   Bloatware: erkennt offline auch vorinstallierte Werbe-Apps, Herstellerbeigaben und Testversionen (inkl. Store-Apps aus Program Files\WindowsApps) -> Hinweis mit Empfehlung im Abschlussbericht.
   Intel Core 13./14. Gen (Desktop): prüft den Mikrocode gegen die bekannte Instabilität (Vmin Shift, mindestens 0x12F) -> Empfehlung BIOS-Update; mit WHEA-Fehlern bzw. mehreren Bluescreens -> "Verdacht auf geschädigte CPU" (Belastungstest, ggf. Garantie).
   Secure Boot: zeigt, ob die Microsoft-Zertifikate 2023 in der Firmware stehen (die von 2011 laufen ab Juni 2026 ab; kein Startproblem, aber keine Sicherheitsupdates für den Startvorgang mehr). Windows-Schlüssel des Herstellers im BIOS (nur maskiert): wichtig vor einer Neuinstallation.
+  Windows-Version (ab 1.14): Supportende der Windows-11-Version je Edition (z. B. 24H2 Home/Pro seit 13.10.2026 ohne Sicherheitsupdates) -> Hinweis "Windows-Funktionsupdate installieren" (keine Startursache).
+
+Stick startet nicht (Secure Boot): Auf PCs mit aktualisiertem Secure Boot (Zertifikate 2023, altes Zertifikat 'Windows Production PCA 2011'
+  gesperrt) startet ein PE mit altem Startmanager nicht (Secure-Boot-Verletzung) bzw. meldet 0xc0430001, wenn \EFI\Microsoft\Boot\boot.stl
+  fehlt oder nicht passt. Abhilfe: PE mit aktuellen Windows-Startdateien neu bauen (Startmanager 'Windows UEFI CA 2023' + boot.stl).
+  Notbehelf nur im Einzelfall: Secure Boot am Kunden-PC kurz ausschalten und danach wieder einschalten (BitLocker-Schlüssel bereithalten).
+  USB-Sync zeigt beim Abgleich, womit der Startmanager des Sticks und der PhoenixPE-Ausgabe signiert ist und ob boot.stl vorhanden ist.
 - BitLocker: Findet eine Aufgabe kein Windows, weil das Laufwerk mit BitLocker gesperrt ist, fragt das Toolkit den Wiederherstellungsschlüssel ab (48 Ziffern, Schlüssel-ID wird angezeigt) und entsperrt es. Der Schlüssel wird nicht protokolliert.
 - Kundendaten sichern: Benutzerprofile eines nicht startenden Windows auf ein anderes Laufwerk kopieren. Je Profil zusätzlich
   Optional werden die Treiber von Drittherstellern in den Unterordner _Treiber gesichert (DISM /Export-Driver; für eine Neuinstallation auf demselben Gerät, siehe LIESMICH.txt dort).

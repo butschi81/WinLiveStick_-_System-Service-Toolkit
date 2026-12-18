@@ -3,6 +3,28 @@
 Versionsschema: Fehlerbehebungen/kleine Änderungen +0.01 (1.11, 1.12 …), neue Aufgaben/größere Änderungen = nächste
 Hauptversion (2.00, 3.00 …). Neueste Version oben.
 
+v1.15 (17.12.2026)
+------------------
+Fehlerbehebungen
+- Hauptmenü war bei kleiner Bildschirmauflösung im PE (z. B. 1024x768) rechts abgeschnitten (Reparatur- und
+  Empfehlungskarte nur halb sichtbar). Windows hat die Fensterbreite beim Verkleinern auf die Bildschirmbreite gekappt;
+  die Fenstergröße wird jetzt nach dem Skalieren aus der Entwurfsgröße neu gesetzt.
+- Windows 7/8/8.1/Vista wurde als 'Windows (Version nicht sicher erkannt)' angezeigt (Anlass: Kunden-PC mit
+  Windows 7 Pro). Wird jetzt mit Namen erkannt.
+- Offline-Windows reparieren: DISM ScanHealth/RestoreHealth unter Windows 7/Vista übersprungen (dort nicht möglich, Fehler 50/87).
+  Bisher landete daraus fälschlich 'Komponentenspeicher beschädigt' samt DISM-Online-Empfehlung im Kundenbericht.
+- Startproblem analysieren: Hinweis 'Windows-Umstieg planen', wenn Windows 7/8/8.1/Vista/10 keine Sicherheitsupdates mehr
+  erhält (Kundentext, Schritte; ausdrücklich keine Startursache).
+- Berichtskopf: Grafikkarten-Name, der in der Registry binär gespeichert ist, erschien als Zahlenkolonne.
+v1.14 (14.12.2026)
+------------------
+Neu / geändert (Anlass: Techniker-News 14.12.2026)
+- Startproblem analysieren: Supportende der Windows-11-Version je Edition (Tabelle wie im System-Service-Kit). Abgelaufen
+  (z. B. 24H2 Home/Pro seit 13.10.2026) -> Hinweis 'Windows-Funktionsupdate installieren (im laufenden Windows)', Priorität 7,
+  ausdrücklich keine Startursache; Berichtszeile 'Windows-Support'.
+- PxHlpa64.sys: Problemtext und Schritte nennen jetzt das korrigierende Update KB5135566 (08.12.2026) und das Recovery-Update
+  KB5143112.
+- README: Abschnitt 'Stick startet nicht (Secure Boot)' (0xc0430001, boot.stl, Startmanager PCA 2011 vs. UEFI CA 2023).
 v1.13 (10.12.2026)
 ------------------
 Neu / geändert

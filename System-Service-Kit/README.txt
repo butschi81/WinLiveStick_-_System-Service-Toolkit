@@ -1,4 +1,4 @@
-﻿System-Service-Kit – Wartung im laufenden Windows (Online-Gegenstück zu WinLiveStick) (Version 2.03 Beta)
+﻿System-Service-Kit – Wartung im laufenden Windows (Online-Gegenstück zu WinLiveStick) (Version 2.05 Beta)
 
 Versionszählung: Ab 08.12.2026 neu mit v1.0 (wie die öffentliche Ausgabe). Angaben wie 'ab 1.22' bzw. 'ab 2.28' in diesem
 Text beziehen sich auf die frühere interne Zählung (System-Service-Kit bis 1.37, WinLiveStick bis 2.28).
@@ -47,6 +47,7 @@ Menüpunkte
   Intel Core 13./14. Gen (Desktop): Systemdiagnose und Startanalyse prüfen den Mikrocode gegen die bekannte Instabilität (Vmin Shift, mindestens 0x12F) und empfehlen sonst ein BIOS-Update. Zeigt eine betroffene CPU bereits WHEA-Fehler, Bluescreens oder Abstürze in mehreren Programmen, lautet die Empfehlung "Verdacht auf geschädigte CPU" (Belastungstest mit Fehlererkennung, ggf. Garantie).
   Hardwaretest (CPU/RAM) (Karte Tools & Konten): y-cruncher (läuft die gewählte Zeit und wird automatisch ausgewertet) bzw. Prime95 'Small FFTs' (Ergebnis wird abgefragt) – erkennt Rechenfehler instabiler/geschädigter CPUs; 'Arbeitsspeicher testen' startet die Windows-Speicherdiagnose (Test beim Neustart, Ergebnis zeigt danach die Systemdiagnose). Ergebnis im Sitzungsbericht. Programme in Tools\y-cruncher und Tools\Prime95. y-cruncher: gewerbliche Nutzung laut Lizenz nur nach Absprache mit dem Autor.
   Systemdiagnose (ab 1.36) außerdem: Secure Boot und Microsoft-Zertifikate 2023 (die Zertifikate von 2011 laufen ab Juni 2026 ab; fehlen die neuen, gibt es keine Sicherheitsupdates für den Startvorgang mehr), Windows-Aktivierung und Herstellerschlüssel im BIOS (nur maskiert), bei Windows 10 die Windows-11-Tauglichkeit (TPM 2.0, UEFI/Secure Boot, Prozessor, RAM, Datenträger), bei Notebooks der Akkuzustand (Restkapazität, Ladezyklen; Akkubericht von Windows im Kundenordner) und das letzte Ergebnis der Windows-Speicherdiagnose.
+  Systemdiagnose (ab 2.04): Supportende der Windows-11-Version je Edition (z. B. 24H2 Home/Pro seit 13.10.2026 ohne Sicherheitsupdates; 60 Tage vorher Hinweis) -> Empfehlung Funktionsupdate. Fehlgeschlagene Installationen kumulativer Updates der letzten 30 Tage (Windows-Update-Verlauf, Fehlercode); bekannte Microsoft-Probleme (z. B. KB5135566 mit 0x800f081f/0x800f0989/0x800f0993) werden als solche benannt.
   Leistungsanalyse (ab 1.36): bei wenig freiem Speicher (unter 50 GB bzw. 25 %) werden die größten Ordner auf C: aufgelistet (Zeitlimit 90 s).
   Sitzungsbericht (ab 1.36): Vorher-nachher-Vergleich (freier Speicher auf C:, Programme im Autostart), wenn sich etwas deutlich geändert hat.
   Hauptfenster: in der Größe veränderbar, maximierbar und mit Windows-Snap-Layouts andockbar (Inhalt skaliert mit).
@@ -63,7 +64,9 @@ Menüpunkte
 - Programme aktualisieren (winget) (Karte Systemreparatur): sucht mit winget (Windows-Paketmanager / App-Installer) installierte
   Programme mit neuerer Version, zeigt sie zur Auswahl (alte -> neue Version; neue Hauptversionen sind abgewählt, da evtl.
   kostenpflichtig) und aktualisiert die angehakten still im Hintergrund; vorher Wiederherstellungspunkt. Fernwartungsprogramme
-  werden nicht angezeigt. Programme, die winget nicht kennt, erscheinen nicht. Fehlt winget: App-Installer im Microsoft Store.
+  werden nicht angezeigt. Programme mit unbekannter Version erscheinen mit Kennzeichen "Version unbekannt" (abgewählt).
+  Programme, die winget nicht kennt und die sich nicht selbst aktualisieren, stehen danach im Protokoll und als Empfehlung.
+  Fehlt winget: App-Installer im Microsoft Store.
 - "Empfohlene Schritte" (Knopf links unter der Routine-Wartung): Checkliste aller Empfehlungen der Analysen dieser Sitzung.
   Ein Schritt wird automatisch abgehakt, sobald die zugehörige Kit-Aufgabe danach erfolgreich lief; Haken lassen sich auch von
   Hand setzen (z. B. für Schritte ohne Kit-Aufgabe). Doppelklick bzw. 'Aufgabe starten' öffnet die passende Aufgabe. Das Fenster
@@ -121,6 +124,9 @@ Menüpunkte
   (Protokoll vertraulich behandeln), Bestätigung durch Eingabe von DEAKTIVIEREN.
 - Zu lokalem Konto wechseln: öffnet die Windows-Einstellungen mit Anleitung.
 - Tools: AdwCleaner, HWMonitor, Emsisoft Emergency Kit, HeavyLoad, CrystalDiskInfo (auch während einer laufenden Aufgabe).
+- Weitere Tools: Programme, die zusätzlich in den Ordner Tools gelegt werden (eine exe oder ein Ordner je Programm), erkennt
+  das Kit beim Start selbst und zeigt sie zum Starten an. Startet im Ordner das falsche Programm: Datei Start.txt in den
+  Ordner legen (1. Zeile = Name der exe, 2. Zeile = Anzeigename).
 
 Ordnerstruktur der Sicherung (identisch zu WinLiveStick)
   <Ziel>\Datensicherung\<Kunde>_<JJJJ-MM-TT_HHMMSS>\<Profil>\
