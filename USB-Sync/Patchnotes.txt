@@ -1,5 +1,13 @@
 USB-Sync - Patchnotes
 
+V2.04 (18.12.2026)  Fehlerbehebung
+  - Fenstergröße passt sich dem Bildschirm an: höchstens 70 % der nutzbaren Fläche, mittig. Auf kleinen Bildschirmen
+    (z. B. Notebooks mit 1366×768) war das Fenster unten abgeschnitten; der Inhalt lässt sich jetzt rollen.
+
+V2.03 (18.12.2026)  Fehlerbehebung
+  - Dunkles Windows-Design: Auswahlfelder, Listen und Eingabefelder waren dunkel bzw. die Schrift auf
+    den hellen Karten unlesbar. Das Programm bleibt jetzt immer hell.
+
 V2.02 (14.12.2026)  Ordner-Aufgabe mit neuester Version
   - "Ordner abgleichen" hat das neue Feld "Ordnername ohne Version (optional)": Dann wird immer der neueste
     Ordner 'Name V<x>' aus dem Quellordner kopiert, der Zielordner auf dem Stick behält seinen festen Namen
