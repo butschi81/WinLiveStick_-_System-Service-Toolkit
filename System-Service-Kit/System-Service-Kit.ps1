@@ -17,7 +17,7 @@
 $ErrorActionPreference = 'Stop'
 $script:LogPath = $LogPath
 # Versionsnummer des Kits (bei jeder Änderung erhöhen; Ordner auf dem Stick heißt 'System-Service-Kit V<Version>').
-$script:KitVersion = '2.03 Beta'
+$script:KitVersion = '2.05 Beta'
 $script:WorkerMode = [bool]$Worker
 $script:Utf8NoBom = [Text.UTF8Encoding]::new($false)
 $script:TaskIssues = New-Object 'System.Collections.Generic.List[string]'
@@ -97,6 +97,114 @@ function Show-MissingToolDialog {
     }
     $dlg.ClientSize = New-Object Drawing.Size(560, ($y + 50))
     try { if ($Owner) { [void]$dlg.ShowDialog($Owner) } else { [void]$dlg.ShowDialog() } } finally { $dlg.Dispose() }
+}
+
+# Weitere Tools (Kit 2.05, aus dem Python-Kit 2.1): Programme, die einfach in den Tools-Ordner gelegt werden, erkennt das Kit
+# beim Start selbst – jede.exe direkt in Tools\ und je Unterordner das Hauptprogramm. Ordner der fest eingebauten Tools werden
+# übersprungen. Wählt das Kit im Unterordner das falsche Programm: Textdatei "Start.txt" in den Ordner legen
+# (1. Zeile = Dateiname der exe, optional 2. Zeile = Anzeigename).
+$script:ExtraToolsBuiltin = @('adwcleaner.exe', 'hwmonitor_1.68', 'eek', 'heavyload-x64', 'crystaldiskinfo9_9_5', 'datenumzug', 'bluescreenview', 'y-cruncher', 'prime95')
+$script:ExtraToolsHelper = '(?i)(unins|uninst|setup|install|update|updater|helper|crash|report|vcredist|dotnet|redist|elevat|service|svc|launcher_helper|_x32|x86|32\.exe$)'
+
+function Get-ExtraToolStartFile {
+    param([string]$Folder)
+    $start = Join-Path $Folder 'Start.txt'
+    if (Test-Path -LiteralPath $start -PathType Leaf) {
+        $lines = @([IO.File]::ReadAllLines($start, [Text.Encoding]::UTF8))
+        return [pscustomobject]@{ Exe = $(if ($lines.Count) { $lines[0].Trim() } else { '' }); Name = $(if ($lines.Count -gt 1) { $lines[1].Trim() } else { '' }) }
+    }
+    return $null
+}
+
+function Get-ExtraToolMainExe {
+    # Hauptprogramm eines Unterordners: Start.txt, sonst ohne Hilfsprogramme, x64 bevorzugt, Name ähnlich dem Ordner, größte Datei.
+    param([string]$Folder)
+    $start = Get-ExtraToolStartFile -Folder $Folder
+    if ($start -and $start.Exe -and (Test-Path -LiteralPath (Join-Path $Folder $start.Exe) -PathType Leaf)) { return (Get-Item -LiteralPath (Join-Path $Folder $start.Exe)) }
+    $root = $Folder.TrimEnd('\') + '\'
+    $exes = @(Get-ChildItem -LiteralPath $Folder -Filter *.exe -File -Recurse -Depth 1 -ErrorAction SilentlyContinue)
+    if (-not $exes.Count) { return $null }
+    $main = @($exes | Where-Object { $_.Name -notmatch $script:ExtraToolsHelper }); if (-not $main.Count) { $main = $exes }
+    $x64 = @($main | Where-Object { $_.Name -match '(?i)(x64|64\.exe$)' })
+    if ($x64.Count -and $script:OsArchitecture -ne 'x86') { $main = $x64 }
+    $folderKey = ((Split-Path -Leaf $Folder).ToLower() -replace '[^a-z0-9]', '')
+    return @($main | Sort-Object @{ Expression = { ($_.FullName.Substring($root.Length) -split '\\').Count } },
+        @{ Expression = { $k = ($_.BaseName.ToLower() -replace '[^a-z0-9]', ''); if ($k.Length -ge 4) { $k = $k.Substring(0, 4) }; if ($k -and $folderKey.Contains($k)) { 0 } else { 1 } } },
+        @{ Expression = { $_.Length }; Descending = $true })[0]
+}
+
+function Get-ExtraTools {
+    # Liste der weiteren Tools: Objekte Name, Exe (voller Pfad).
+    param([string]$KitDir = $PSScriptRoot)
+    $toolsDir = Join-Path $KitDir 'Tools'
+    if (-not (Test-Path -LiteralPath $toolsDir -PathType Container)) { return @() }
+    $found = @()
+    foreach ($entry in @(Get-ChildItem -LiteralPath $toolsDir -ErrorAction SilentlyContinue | Sort-Object Name)) {
+        if ($script:ExtraToolsBuiltin -contains $entry.Name.ToLower() -or $entry.Name -match '^[._]') { continue }
+        try {
+            if (-not $entry.PSIsContainer -and $entry.Extension -ieq '.exe') {
+                $info = $entry.VersionInfo
+                $name = if ($info.ProductName -and $info.ProductName.Trim()) { $info.ProductName.Trim() } elseif ($info.FileDescription -and $info.FileDescription.Trim()) { $info.FileDescription.Trim() } else { $entry.BaseName }
+                $found += [pscustomobject]@{ Name = $name; Exe = $entry.FullName }
+            } elseif ($entry.PSIsContainer) {
+                $exe = Get-ExtraToolMainExe -Folder $entry.FullName
+                if ($exe) {
+                    $start = Get-ExtraToolStartFile -Folder $entry.FullName
+                    $found += [pscustomobject]@{ Name = $(if ($start -and $start.Name) { $start.Name } else { $entry.Name }); Exe = $exe.FullName }
+                }
+            }
+        } catch {}
+    }
+    return $found
+}
+
+function Show-ExtraToolsDialog {
+    # Liste der weiteren Tools: anklicken und starten (Doppelklick oder "Starten"). Rückgabe: gestartetes Tool oder $null.
+    param($Owner)
+    $tools = @(Get-ExtraTools)
+    $dlg = New-Object Windows.Forms.Form
+    $dlg.Text = 'Weitere Tools'; $dlg.FormBorderStyle = 'FixedDialog'; $dlg.MaximizeBox = $false; $dlg.MinimizeBox = $false; $dlg.ShowInTaskbar = $false
+    $dlg.StartPosition = if ($Owner) { 'CenterParent' } else { 'CenterScreen' }
+    $dlg.Font = New-Object Drawing.Font('Segoe UI', 9.5); $dlg.BackColor = [Drawing.Color]::FromArgb(230, 238, 247); $dlg.AutoScaleMode = 'Dpi'
+    $dlg.ClientSize = New-Object Drawing.Size(720, 440)
+    $head = New-Object Windows.Forms.Label
+    $head.Text = "Weitere Tools`r`nProgramme, die zusätzlich im Tools-Ordner liegen"; $head.Font = New-Object Drawing.Font('Segoe UI Semibold', 11)
+    $head.BackColor = [Drawing.Color]::FromArgb(31, 116, 218); $head.ForeColor = [Drawing.Color]::White; $head.Padding = New-Object Windows.Forms.Padding(14, 8, 14, 8)
+    $head.Location = New-Object Drawing.Point(0, 0); $head.Size = New-Object Drawing.Size(720, 58); $dlg.Controls.Add($head)
+    $y = 70
+    $list = New-Object Windows.Forms.ListView
+    $list.View = 'Details'; $list.FullRowSelect = $true; $list.MultiSelect = $false; $list.HideSelection = $false
+    [void]$list.Columns.Add('Programm', 260); [void]$list.Columns.Add('Datei', 420)
+    foreach ($t in $tools) { $it = New-Object Windows.Forms.ListViewItem($t.Name); [void]$it.SubItems.Add($t.Exe.Substring($PSScriptRoot.TrimEnd('\').Length + 1)); $it.Tag = $t; [void]$list.Items.Add($it) }
+    if ($tools.Count) { $list.Location = New-Object Drawing.Point(18, $y); $list.Size = New-Object Drawing.Size(684, 250); $dlg.Controls.Add($list); $list.Items[0].Selected = $true; $y += 260 }
+    $hint = New-Object Windows.Forms.Label
+    $hint.Text = if ($tools.Count) { 'Neues Programm: die exe oder seinen ganzen Ordner in den Tools-Ordner legen – beim nächsten Öffnen dieser Liste ist es da. Startet im Ordner das falsche Programm: Datei „Start.txt“ in den Ordner legen (1. Zeile = Name der exe, 2. Zeile = Anzeigename).' } else { 'Noch keine weiteren Tools. Neues Programm: die exe oder seinen ganzen Ordner in den Tools-Ordner legen.' }
+    $hint.ForeColor = [Drawing.Color]::FromArgb(91, 112, 137); $hint.AutoSize = $true; $hint.MaximumSize = New-Object Drawing.Size(684, 0); $hint.Location = New-Object Drawing.Point(18, $y)
+    $dlg.Controls.Add($hint); $y += $hint.PreferredHeight + 14
+    $script:ExtraToolStarted = $null
+    $startSelected = {
+        if (-not $list.SelectedItems.Count) { return }
+        $t = $list.SelectedItems[0].Tag
+        try { Start-Process -FilePath $t.Exe -WorkingDirectory (Split-Path -Parent $t.Exe) -ErrorAction Stop | Out-Null; $script:ExtraToolStarted = $t; $dlg.DialogResult = 'OK'; $dlg.Close() }
+        catch { [Windows.Forms.MessageBox]::Show($dlg, ("Konnte nicht gestartet werden:`r`n{0}" -f $_.Exception.Message), $t.Name, 'OK', 'Error') | Out-Null }
+    }
+    $folder = New-Object Windows.Forms.Button
+    $folder.Text = 'Tools-Ordner öffnen'; $folder.Size = New-Object Drawing.Size(160, 32); $folder.Location = New-Object Drawing.Point(18, $y)
+    $folder.Add_Click({ try { $p = Join-Path $PSScriptRoot 'Tools'; if (-not (Test-Path -LiteralPath $p)) { New-Item -ItemType Directory -Path $p -Force | Out-Null }; Start-Process -FilePath 'explorer.exe' -ArgumentList ('"{0}"' -f $p) } catch {} })
+    $dlg.Controls.Add($folder)
+    $close = New-Object Windows.Forms.Button
+    $close.Text = 'Schließen'; $close.Size = New-Object Drawing.Size(110, 32); $close.Location = New-Object Drawing.Point($(if ($tools.Count) { 474 } else { 592 }), $y); $close.DialogResult = 'Cancel'
+    $dlg.Controls.Add($close); $dlg.CancelButton = $close
+    if ($tools.Count) {
+        $go = New-Object Windows.Forms.Button
+        $go.Text = 'Starten'; $go.Size = New-Object Drawing.Size(110, 32); $go.Location = New-Object Drawing.Point(592, $y)
+        $go.BackColor = [Drawing.Color]::FromArgb(26, 143, 76); $go.ForeColor = [Drawing.Color]::White; $go.FlatStyle = 'Flat'; $go.FlatAppearance.BorderSize = 0
+        $go.Add_Click($startSelected); $dlg.Controls.Add($go); $dlg.AcceptButton = $go
+        $list.Add_DoubleClick($startSelected)
+    }
+    $dlg.ClientSize = New-Object Drawing.Size(720, ($y + 50))
+    try { if ($Owner) { [void]$dlg.ShowDialog($Owner) } else { [void]$dlg.ShowDialog() } } finally { $dlg.Dispose() }
+    return $script:ExtraToolStarted
 }
 
 function Show-CpuStressDialog {
@@ -335,7 +443,7 @@ function Get-OemEncoding {
 
 function Get-ServicingBusyText {
     # Beschreibt, ob Windows gerade mit Update-/Komponentenwartung beschäftigt ist. Dann warten DISM, SFC und die Update-Liste
-    # (Win32_QuickFixEngineering) auf die Wartungssperre – ein Update-Liste 7 min, SFC /verifyonly 24 min ohne Ausgabe.
+    # (Win32_QuickFixEngineering) auf die Wartungssperre – Update-Liste 7 min, SFC /verifyonly 24 min ohne Ausgabe.
     $parts = @()
     try {
         $ti = @(Get-Process -Name TiWorker -ErrorAction SilentlyContinue)
@@ -717,6 +825,9 @@ function ConvertTo-KitCustomerFinding {
         'Netzwerk: VPN' { return 'Eine VPN- bzw. Tunnelverbindung ist aktiv und leitet den Internetverkehr um.' }
         'Netzwerk: Hardwarefehler am Netzwerkadapter' { return 'Der Netzwerkanschluss des Computers meldet wiederholt Übertragungsfehler auf Hardware-Ebene. Das kann Verbindungsabbrüche und Zeitüberschreitungen beim Laden von Webseiten verursachen.' }
         'Netzwerk: ' { return '' }
+        'Windows-Version ohne Sicherheitsupdates' { return 'Die installierte Windows-11-Version erhält keine Sicherheitsupdates mehr.' }
+        'Windows-Version: Supportende' { return '' }
+        'Windows-Update lässt sich nicht installieren' { return 'Ein Windows-Update lässt sich nicht installieren; der Computer bleibt dadurch auf einem älteren Sicherheitsstand.' }
         'Verdacht auf geschädigte CPU' { return 'Die Abstürze passen zu einem bekannten, vom Hersteller bestätigten Schaden dieser Intel-Prozessorserie. Ob der Prozessor bereits geschädigt ist, klärt ein Belastungstest.' }
         'Arbeitsspeicher defekt' { return 'Der Arbeitsspeicher ist defekt – der Speichertest hat Fehler gefunden.' }
         'Windows 10 ohne Sicherheitsupdates' { return 'Auf dem Computer läuft Windows 10. Es erhält seit Oktober 2025 keine regulären Sicherheitsupdates mehr.' }
@@ -780,6 +891,8 @@ function ConvertTo-KitCustomerRepair {
         'Netzwerk: Uhrzeit' { return 'Datum, Uhrzeit und Zeitzone korrigieren' }
         'Netzwerk: Hardwarefehler am Netzwerkadapter' { return 'Netzwerktreiber und BIOS aktualisieren, Netzwerkanschluss prüfen' }
         'Netzwerk: ' { return '' }
+        'Windows-Version ohne Sicherheitsupdates|Windows-Version: Supportende' { return 'Installation des aktuellen Windows-Funktionsupdates' }
+        'Windows-Update lässt sich nicht installieren' { return 'Reparatur von Windows und erneute Installation des Updates' }
         'Verdacht auf geschädigte CPU' { return 'BIOS-Update und Belastungstest des Prozessors; bei Bestätigung Austausch über die Herstellergarantie' }
         'Arbeitsspeicher defekt' { return 'Austausch des defekten Arbeitsspeichers' }
         'erfüllt die Windows-11-Anforderungen nicht' { return 'Ersatz bzw. Aufrüstung des Geräts besprechen (Windows 11 ist so nicht möglich)' }
@@ -840,6 +953,8 @@ function Get-KitSteps {
         'Netzwerk[^:]*: TCP-Autotuning' { return @("Kit: 'Netzwerk prüfen und zurücksetzen' > 'TCP-Autotuning auf Standard' (netsh int tcp set global autotuninglevel=normal).") }
         'Netzwerk[^:]*: IPv6' { return @('Router: IPv6 korrekt einrichten bzw. Firmware aktualisieren.','Nur wenn nötig: IPv6 am Adapter testweise abschalten (Adapter-Eigenschaften), danach erneut prüfen.') }
         'Netzwerk: Uhrzeit' { return @('Einstellungen > Zeit und Sprache: Uhrzeit automatisch, Zeitzone prüfen; jetzt synchronisieren.','Geht die Uhr nach Neustart wieder falsch: BIOS-Batterie (CR2032) tauschen.') }
+        'Windows-Version ohne Sicherheitsupdates|Windows-Version: Supportende' { return @('Einstellungen > Windows Update: Funktionsupdate auf die aktuelle Version (25H2 oder neuer) anbieten lassen und installieren; von 24H2 aus genügt ein kleines Aktivierungspaket mit einem Neustart.',"Wird nichts angeboten bzw. älter als 24H2: vorher Kit 'Benutzerdaten sichern', dann Windows-11-Installationsassistent bzw. aktuelle ISO (setup.exe, 'Dateien und Apps behalten').",'Kontrolle: winver bzw. Kit-Systemdiagnose – Zeile „Windows-Version … Sicherheitsupdates bis …“.') }
+        'Windows-Update lässt sich nicht installieren' { return @("Kit: 'Windows reparieren' (DISM RestoreHealth, SFC), danach neu starten.",'Einstellungen > Windows Update erneut ausführen; Fehlercode unter Windows Update > Updateverlauf prüfen.','Bei bekanntem Microsoft-Problem (siehe Empfehlung): Release-Health-Seite der Windows-Version prüfen und die Korrektur abwarten, Updates ggf. kurz pausieren.',"Bleibt der Fehler: Inplace-Upgrade mit aktueller Windows-ISO (setup.exe, 'Dateien und Apps behalten'); vorher Kit 'Benutzerdaten sichern'.") }
         'Verdacht auf geschädigte CPU' { return @('Gerät/Mainboard ermitteln, BIOS mit Intel-Mikrocode 0x12F (oder neuer) einspielen, danach „Intel Default Settings“, XMP testweise aus.','Arbeitsspeicher ausschließen: MemTest86 (mindestens 1 Durchlauf).','Belastungstest mit Fehlererkennung 30–60 min, Kit-Menü „CPU-Belastungstest“: y-cruncher (läuft und prüft automatisch), zusätzlich Prime95 Small FFTs; Temperatur mit HWMonitor. HeavyLoad genügt nicht (erkennt keine Rechenfehler).','Rechenfehler, neue WHEA-Ereignisse oder Abstürze im Alltag (Spiele, Entpacken) -> CPU geschädigt: Garantie über Händler bzw. Intel (um 2 Jahre verlängert; Kaufbeleg und CPU-Seriennummer bereithalten).','Test bestanden: Kunde beobachten lassen; bei erneuten Abstürzen Systemdiagnose wiederholen.') }
         'Arbeitsspeicher defekt' { return @('Bestätigen mit MemTest86 vom USB-Stick (mindestens 1 Durchlauf), danach Riegel einzeln testen bzw. Steckplätze tauschen, um den defekten Riegel zu finden.','XMP/EXPO bzw. Übertaktung im BIOS testweise aus; bleibt der Fehler: Riegel ersetzen (Typ/Takt laut CPU-Z bzw. Herstellerangaben).','Danach Kit: „Hardwaretest (CPU/RAM)“ > Arbeitsspeicher testen, dann Systemdiagnose (Ergebnis „keine Fehler“).') }
         'erfüllt die Windows-11-Anforderungen nicht' { return @('Mit dem Kunden besprechen: Windows 10 bekommt keine Sicherheitsupdates mehr – für Online-Banking/E-Mail nicht mehr empfehlenswert.','Optionen: neues Gerät (Daten per Kit „Datenumzug“ übernehmen) bzw. Aufrüstung (z. B. RAM, Datenträger). Windows 11 auf nicht unterstützter Hardware nur auf ausdrücklichen Wunsch (ohne Update-Garantie).') }
@@ -872,7 +987,7 @@ function Get-KitSteps {
         'Temp bereinigen|fast voll' { return @("Kit: 'Bereinigung (Temp & Caches)'.",'Große Kundendaten (Downloads, Videos) mit dem Kunden auslagern.') }
         'Vmin Shift' { return @('Mainboard/Gerät ermitteln (Berichtskopf), aktuelles BIOS beim Hersteller laden – in den Versionshinweisen nach Intel-Mikrocode 0x12F (bzw. 0x3A) suchen.','BIOS aktualisieren (Netzteil/Akku angeschlossen, nicht unterbrechen), danach im BIOS „Intel Default Settings“ bzw. das Standardprofil wählen, nicht übertakten.','Kontrolle: Systemdiagnose erneut ausführen (Zeile „Prozessor: … Mikrocode …“).','Bleiben Abstürze/WHEA-Fehler danach bestehen: CPU kann bereits geschädigt sein -> Garantie über Händler/Intel (um 2 Jahre verlängert).') }
         'WlanExt\.exe' { return @('Beobachten: Get-Process WlanExt | Select-Object Name, @{n="Privat_MB";e={[math]::Round($_.PrivateMemorySize64/1MB)}} – Wert notieren, nach 2–3 Stunden erneut messen.','Wächst er weiter: WLAN-Treiber des Geräteherstellers (Supportseite/Herstellerwerkzeug) installieren, neu starten, erneut messen.','Nur bei reproduzierbarem Anstieg: älteren Intel-Treiber (24.0.2) testen. Kurzfristig hilft ein Neustart.') }
-        'bekanntes Startproblem' { return @('Einstellungen > Apps: zugehöriges Programm (Roxio/Sonic/Corel-Brennsoftware, alte Photoshop Elements) deinstallieren oder aktualisieren; danach neu starten.','Kontrolle (PowerShell): (Get-Item "$env:windir\System32\drivers\PxHlpa64.sys").VersionInfo.FileVersion – Datei weg oder mindestens 3.1.17.','Startet Windows normal nicht: im WinRE/WinLiveStick ren <LW>:\Windows\System32\drivers\PxHlpa64.sys PxHlpa64.sys.old, dann neu starten (BitLocker: Wiederherstellungsschlüssel bereithalten).') }
+        'bekanntes Startproblem' { return @('Einstellungen > Apps: zugehöriges Programm (Roxio/Sonic/Corel-Brennsoftware, alte Photoshop Elements) deinstallieren oder aktualisieren; danach neu starten.','Windows Update vollständig ausführen: ab dem Update vom 08.12.2026 (KB5135566) behebt Microsoft den Startfehler auch bei altem Treiber.','Kontrolle (PowerShell): (Get-Item "$env:windir\System32\drivers\PxHlpa64.sys").VersionInfo.FileVersion – Datei weg oder mindestens 3.1.17.','Startet Windows normal nicht: im WinRE/WinLiveStick ren <LW>:\Windows\System32\drivers\PxHlpa64.sys PxHlpa64.sys.old, dann neu starten (BitLocker: Wiederherstellungsschlüssel bereithalten).') }
         'Zusatzsoftware mit dem Kunden' { return @('Mit dem Kunden klären, was davon gewollt ist. Abo-Programme: Abbuchungen (Konto/Kreditkarte) prüfen – Deinstallieren kündigt das Abo NICHT, Kündigung im Kundenkonto des Anbieters.','Nicht Gewolltes entfernen: Virenschutz mit dem Herstellertool (MCPR für McAfee, Norton Remove and Reinstall, Avast Clear/AVG Clear, ESET Uninstaller, kavremover, G DATA AV-Cleaner, Bitdefender Uninstall Tool), sonst Einstellungen > Apps; danach Neustart.','AdwCleaner ausführen (Reste von Werbeprogrammen, Browser-Einstellungen, geplante Aufgaben); Browser-Erweiterungen und Startseite/Suchmaschine prüfen.','Windows-Sicherheit öffnen: Viren- & Bedrohungsschutz, Echtzeit- und Manipulationsschutz aktiv.','Bloatware/Testversionen: Einstellungen > Apps > Installierte Apps entfernen. Store-Apps für alle Konten (Administrator-PowerShell): Get-AppxPackage -AllUsers *candycrush* | Remove-AppxPackage -AllUsers; damit sie bei neuen Konten nicht wiederkommen: Get-AppxProvisionedPackage -Online | Where-Object DisplayName -like *CandyCrush* | Remove-AppxProvisionedPackage -Online. Treiber-/Support-Werkzeuge des Herstellers (Vantage, HP Support Assistant, MyASUS, SupportAssist, MSI Center) behalten.') }
         'Virenscanner' { return @('Einen der Virenscanner vollständig deinstallieren (Hersteller-Entfernungstool).','Windows Defender bzw. den verbleibenden Scanner prüfen.') }
         'Firmware drosselt' { return @('Temperaturen mit HWMonitor unter Last (HeavyLoad) prüfen.','Lüfter/Kühlkörper reinigen, Wärmeleitpaste erneuern; Netzteil bzw. Akku/Ladegerät prüfen.') }
@@ -923,7 +1038,7 @@ function Invoke-SystemDiagnosis {
     $servicingBusy = Get-ServicingBusyText
     if ($servicingBusy) { Write-TaskLog ("HINWEIS Windows-Wartung: {0} – Update-Liste, DISM und SFC können deshalb deutlich länger dauern." -f $servicingBusy) }
     try {
-        # Win32_QuickFixEngineering wartet bei laufender Windows-Wartung minutenlang (ein Kundengerät: 7 min) -> Zeitlimit 60 s.
+        # Win32_QuickFixEngineering wartet bei laufender Windows-Wartung minutenlang (z. B. 7 min) -> Zeitlimit 60 s.
         Get-CimInstance Win32_QuickFixEngineering -OperationTimeoutSec 60 -ErrorAction Stop |
             Sort-Object { try { [datetime]::Parse([string]$_.InstalledOn, [Globalization.CultureInfo]::InvariantCulture) } catch { [datetime]::MinValue } } -Descending | Select-Object -First 10 |
             ForEach-Object { Write-TaskLog ("Update: {0}; installiert {1}" -f $_.HotFixID, $_.InstalledOn) }
@@ -1023,6 +1138,8 @@ function Invoke-SystemDiagnosis {
     Invoke-IntelCpuCheck -Recommend $recommend
     $secureBoot = Invoke-SecureBootCheck -Recommend $recommend
     Invoke-Windows11ReadinessCheck -Recommend $recommend -SecureBoot $secureBoot
+    Invoke-WindowsServicingCheck -Recommend $recommend
+    Invoke-WindowsUpdateFailureCheck -Recommend $recommend
     Invoke-WindowsLicenseCheck -Recommend $recommend
     Invoke-BatteryCheck -Recommend $recommend
     $memTest = Get-MemoryDiagnosticResult
@@ -2251,14 +2368,15 @@ function Confirm-ToolkitIntegrity {
 # ---- Treiber mit bekannten Startproblemen (Stick + Kit identisch)
 # PxHlpa64.sys bis 3.1.16 (Sonic/Roxio/Corel-Brennsoftware, ältere Adobe Photoshop Elements): Windows 11 24H2 bis 26H2 startet
 # mit aktivierter virtualisierungsbasierter Sicherheit (VBS) nach den Updates ab 28.10.2026 nicht mehr (Startlogo hängt,
-# Neustartschleife, automatische Reparatur). Von Microsoft am 02.12.2026 bestätigt. Abhilfe: Treiber umbenennen,
+# Neustartschleife, automatische Reparatur). Von Microsoft am 02.12.2026 bestätigt, mit KB5135566 (08.12.2026) behoben, Recovery-Update
+# KB5143112 (26H1: KB5143091) – Techniker-News 14.12.2026. Abhilfe ohne Update: Treiber umbenennen,
 # danach die Software aktualisieren (ab 3.1.17) oder deinstallieren.
 $script:KnownProblemDrivers = @(
     [pscustomobject]@{
         File         = 'PxHlpa64.sys'
         FixedVersion = [version]'3.1.17'
         Software     = 'ältere Brennsoftware (Sonic, Roxio, Corel) bzw. ältere Adobe Photoshop Elements'
-        Problem      = 'Windows 11 (24H2 bis 26H2) startet mit aktivierter virtualisierungsbasierter Sicherheit (VBS) nach den Updates ab 28.10.2026 nicht mehr (Startlogo, Neustartschleife, automatische Reparatur) – von Microsoft am 02.12.2026 bestätigt'
+        Problem      = 'Windows 11 (24H2 bis 26H2) startet mit aktivierter virtualisierungsbasierter Sicherheit (VBS) nach den Updates ab 28.10.2026 nicht mehr (Startlogo, Neustartschleife, automatische Reparatur) – von Microsoft am 02.12.2026 bestätigt, mit dem Windows-Update vom 08.12.2026 (KB5135566) behoben; Notfall-Wiederherstellung über Quick Machine Recovery (KB5143112)'
     }
 )
 
@@ -2286,6 +2404,113 @@ function Get-KnownProblemDrivers {
     return $result
 }
 
+# ---- Supportende der Windows-11-Versionen (Stick + Kit identisch). Quelle: Microsoft Lifecycle/Release Health (Stand 14.12.2026,
+# Techniker-News). Home/Pro/Pro Education/Pro for Workstations 24 Monate, Enterprise/Education/IoT Enterprise 36 Monate; LTSC hat
+# eigene Fristen (nicht geprüft). Windows 10 bewertet das Kit gesondert (Windows-11-Tauglichkeit). Neue Versionen hier nachtragen.
+$script:WindowsServicingEnd = @(
+    [pscustomobject]@{ Version = '21H2'; Build = 22000; Consumer = [datetime]'2023-10-10'; Enterprise = [datetime]'2024-10-08' }
+    [pscustomobject]@{ Version = '22H2'; Build = 22621; Consumer = [datetime]'2024-10-08'; Enterprise = [datetime]'2025-10-14' }
+    [pscustomobject]@{ Version = '23H2'; Build = 22631; Consumer = [datetime]'2025-11-11'; Enterprise = [datetime]'2026-11-10' }
+    [pscustomobject]@{ Version = '24H2'; Build = 26100; Consumer = [datetime]'2026-10-13'; Enterprise = [datetime]'2027-10-12' }
+)
+
+function Get-WindowsServicingAdvice {
+    # $null = Version unbekannt bzw. nicht in der Tabelle (Windows 10, LTSC, neuere Version). Sonst Version, Gruppe, Ende, Expired und
+    # Text = Empfehlung ('Windows-Version ohne Sicherheitsupdates: …' bzw. 'Windows-Version: Supportende …' ab 60 Tagen vorher, sonst '').
+    param([string]$Edition, [string]$Build, [string]$DisplayVersion, [datetime]$Today = (Get-Date))
+    $b = 0; [void][int]::TryParse(([string]$Build).Split('.')[0], [ref]$b)
+    if ($b -lt 22000 -or $Edition -match '(?i)EnterpriseS|Server') { return $null }
+    $entry = $null
+    if ($DisplayVersion) { $entry = @($script:WindowsServicingEnd | Where-Object { $_.Version -eq $DisplayVersion.Trim().ToUpperInvariant() }) | Select-Object -First 1 }
+    if (-not $entry) { $entry = @($script:WindowsServicingEnd | Where-Object { $_.Build -eq $b }) | Select-Object -First 1 }
+    if (-not $entry) { return $null }
+    $enterprise = ($Edition -match '(?i)^(Enterprise|Education|IoTEnterprise)')
+    $end = if ($enterprise) { $entry.Enterprise } else { $entry.Consumer }
+    $group = if ($enterprise) { 'Enterprise/Education' } else { 'Home/Pro' }
+    $how = if ($entry.Version -eq '24H2') { 'von 24H2 aus nur kleines Aktivierungspaket mit einem Neustart' } else { 'Windows-11-Installationsassistent bzw. aktuelle ISO, Dateien und Apps behalten' }
+    $expired = ($Today.Date -gt $end)
+    $text = ''
+    if ($expired) { $text = ("Windows-Version ohne Sicherheitsupdates: Windows 11 {0} ({1}) wird seit {2:dd.MM.yyyy} nicht mehr unterstützt – Funktionsupdate auf Version 25H2 oder neuer installieren (Einstellungen > Windows Update; {3})." -f $entry.Version, $group, $end, $how) }
+    elseif ($end -le $Today.Date.AddDays(60)) { $text = ("Windows-Version: Supportende am {0:dd.MM.yyyy} für Windows 11 {1} ({2}) – Funktionsupdate auf Version 25H2 oder neuer einplanen ({3})." -f $end, $entry.Version, $group, $how) }
+    return [pscustomobject]@{ Version = $entry.Version; Group = $group; End = $end; Expired = $expired; Text = $text }
+}
+
+function Invoke-WindowsServicingCheck {
+    # Supportende der installierten Windows-11-Version: Protokollzeile + Empfehlung über $Recommend.
+    param([scriptblock]$Recommend)
+    try {
+        $cv = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction Stop
+        $adv = Get-WindowsServicingAdvice -Edition ([string]$cv.EditionID) -Build ([string]$cv.CurrentBuildNumber) -DisplayVersion ([string]$cv.DisplayVersion)
+        if (-not $adv) { return }
+        Write-TaskLog ("Windows-Version {0} ({1}): Sicherheitsupdates bis {2:dd.MM.yyyy}{3}" -f $adv.Version, $adv.Group, $adv.End, $(if ($adv.Expired) { ' – ABGELAUFEN' } else { '' }))
+        if ($adv.Text -and $Recommend) { & $Recommend $(if ($adv.Expired) { 3 } else { 6 }) $adv.Text }
+    } catch { Write-TaskLog ("Supportende der Windows-Version nicht prüfbar: {0}" -f $_.Exception.Message) }
+}
+
+# ---- Bekannte Installationsfehler kumulativer Updates (Techniker-News 14.12.2026). Kb = betroffenes Update, Codes = Regex der
+# Fehlercodes, Related = Update, das laut Microsoft vorher installiert war (nur Hinweis), Note = Stand laut Microsoft.
+$script:KnownUpdateInstallIssues = @(
+    [pscustomobject]@{
+        Kb      = 'KB5135566'
+        Codes   = '(?i)^0x800f(081f|0989|0993)$'
+        Related = 'KB5127936'
+        Note    = 'von Microsoft am 11.12.2026 bestätigt und in Untersuchung (noch keine offizielle Abhilfe); bricht teils bei 99 % ab, betroffen vor allem Geräte mit der Vorschau KB5127936 vom 28.10.2026'
+    }
+)
+
+# Update-Verlauf von Windows Update (wie Einstellungen > Windows Update > Updateverlauf) im eigenen Prozess mit Zeitlimit.
+# Die Ereignisse 19/20 (WindowsUpdateClient) protokolliert aktuelles Windows 11 nicht mehr zuverlässig (keine).
+$script:WuHistoryJob = {
+    $session = New-Object -ComObject Microsoft.Update.Session
+    $searcher = $session.CreateUpdateSearcher()
+    $count = $searcher.GetTotalHistoryCount()
+    if ($count -le 0) { return }
+    foreach ($h in $searcher.QueryHistory(0, [Math]::Min($count, 500))) {
+        if ([int]$h.Operation -ne 1) { continue }   # 1 = Installation
+        [pscustomobject]@{ Title = [string]$h.Title; Time = ([datetime]$h.Date).ToLocalTime(); Result = [int]$h.ResultCode; Code = ('0x{0:x8}' -f [int]$h.HResult) }
+    }
+}
+
+function Invoke-WindowsUpdateFailureCheck {
+    # Fehlgeschlagene Installationen von kumulativen/Sicherheitsupdates der letzten 30 Tage (Update-Verlauf, Ergebnis 4), die danach
+    # nicht doch noch installiert wurden (Ergebnis 2/3). Protokollzeile + Empfehlung über $Recommend (bekannte Probleme s. o.).
+    param([scriptblock]$Recommend)
+    $history = @()
+    $job = Start-Job -ScriptBlock $script:WuHistoryJob
+    try {
+        if (-not (Wait-Job -Job $job -Timeout 60)) { Write-TaskLog 'Windows-Update-Verlauf: keine Antwort nach 60 s – übersprungen.'; return }
+        $history = @(Receive-Job -Job $job -ErrorAction Stop)
+    } catch { Write-TaskLog ("Windows-Update-Verlauf nicht lesbar: {0}" -f $_.Exception.Message); return }
+    finally { Remove-Job -Job $job -Force -ErrorAction SilentlyContinue }
+    $kbOf = { param([string]$Title) $m = [regex]::Match($Title, '(?i)\bKB\d{6,8}\b'); if ($m.Success) { $m.Value.ToUpperInvariant() } else { '' } }
+    $installed = @{}
+    foreach ($h in @($history | Where-Object { $_.Result -in 2, 3 })) { $kb = & $kbOf $h.Title; if ($kb -and (-not $installed.ContainsKey($kb) -or $h.Time -gt $installed[$kb])) { $installed[$kb] = $h.Time } }
+    $since = (Get-Date).AddDays(-30)
+    $failed = @($history | Where-Object { $_.Result -eq 4 -and $_.Time -ge $since } | ForEach-Object {
+        $title = $_.Title
+        $known = @($script:KnownUpdateInstallIssues | Where-Object { $title -match ('(?i)\b' + $_.Kb + '\b') }).Count
+        if (-not $known -and ($title -notmatch '(?i)kumulativ|cumulative|sicherheitsupdate|security update' -or $title -match '(?i)defender|intelligence|sicherheitsinformation|antimalware|malicious software|entfernen bösartiger')) { return }
+        [pscustomobject]@{ Kb = (& $kbOf $title); Code = $(if ($_.Code -ne '0x00000000') { $_.Code } else { '' }); Time = $_.Time }
+    } | Where-Object { $_.Kb })
+    $groups = @($failed | Group-Object Kb | Where-Object { $last = ($_.Group | Sort-Object Time | Select-Object -Last 1); -not ($installed.ContainsKey($_.Name) -and $installed[$_.Name] -gt $last.Time) })
+    if (-not $groups.Count) { Write-TaskLog 'Windows Update: keine offen fehlgeschlagenen Update-Installationen (30 Tage).'; return }
+    $codeTexts = @{ '0x800f081f' = 'Quelldateien fehlen im Komponentenspeicher'; '0x80073712' = 'Komponentenspeicher beschädigt'; '0x800f0922' = 'Installationsschritt fehlgeschlagen, oft zu wenig Platz in der Systempartition' }
+    foreach ($g in ($groups | Select-Object -First 3)) {
+        $last = $g.Group | Sort-Object Time | Select-Object -Last 1
+        $codeText = if ($last.Code -and $codeTexts.ContainsKey($last.Code)) { ' ({0})' -f $codeTexts[$last.Code] } else { '' }
+        Write-TaskLog ("Windows Update: Installation von {0} fehlgeschlagen – {1}x seit {2:dd.MM.yyyy}, zuletzt {3:dd.MM.yyyy HH:mm}, Fehler {4}{5}" -f $g.Name, $g.Count, ($g.Group | Sort-Object Time | Select-Object -First 1).Time, $last.Time, $(if ($last.Code) { $last.Code } else { 'unbekannt' }), $codeText)
+        if (-not $Recommend) { continue }
+        $issue = @($script:KnownUpdateInstallIssues | Where-Object { $_.Kb -eq $g.Name -and $last.Code -match $_.Codes }) | Select-Object -First 1
+        $head = "Windows-Update lässt sich nicht installieren: {0} – {1}x fehlgeschlagen, zuletzt {2:dd.MM.yyyy}, Fehler {3}{4}." -f $g.Name, $g.Count, $last.Time, $(if ($last.Code) { $last.Code } else { 'unbekannt' }), $codeText
+        if ($issue) {
+            $related = if ($issue.Related -and $installed.ContainsKey($issue.Related)) { (' Auf diesem PC war {0} installiert ({1:dd.MM.yyyy}).' -f $issue.Related, $installed[$issue.Related]) } else { '' }
+            & $Recommend 3 ("{0} Bekanntes Microsoft-Problem: {1}.{2} Kit 'Windows reparieren' ausführen und Windows Update erneut starten; bleibt der Fehler, Korrektur von Microsoft abwarten bzw. Inplace-Upgrade mit aktueller Windows-ISO (Dateien und Apps bleiben)." -f $head, $issue.Note, $related)
+        } else {
+            & $Recommend 3 ("{0} Kit 'Windows reparieren' ausführen (DISM/SFC), danach Windows Update erneut starten; bleibt der Fehler: Inplace-Upgrade mit aktueller Windows-ISO (Dateien und Apps bleiben)." -f $head)
+        }
+    }
+}
+
 function Invoke-KnownProblemDriverCheck {
     # Protokollzeile "HINWEIS Problemtreiber:..." (-> Kundenbericht) und Empfehlung über den übergebenen $recommend-Skriptblock.
     param([scriptblock]$Recommend)
@@ -2294,7 +2519,7 @@ function Invoke-KnownProblemDriverCheck {
     if (-not $list.Count) {
         Write-TaskLog 'Bekannte Problemtreiber (PxHlpa64.sys < 3.1.17): keine gefunden.'
         # Früher abgeschaltete bzw. von Hand gelöschte Problemtreiber: Zustand nennen; ein verbliebener Dienst-Eintrag erzeugt bei jedem
-        # Start 'Starttreiber nicht geladen' (Ereignis 7026) – ein.
+        # Start 'Starttreiber nicht geladen' (Ereignis 7026) –.
         foreach ($d in $script:KnownProblemDrivers) {
             $svc = [IO.Path]::GetFileNameWithoutExtension($d.File)
             $file = Join-Path $env:WINDIR ('System32\drivers\' + $d.File)
@@ -2453,6 +2678,7 @@ function Get-BatteryHealth {
                 $get = { param($n) $node = $b.GetElementsByTagName($n) | Select-Object -First 1; if ($node) { [string]$node.InnerText } else { '' } }
                 $design = 0L; $full = 0L; $cycles = -1
                 [void][int64]::TryParse((& $get 'DesignCapacity'), [ref]$design); [void][int64]::TryParse((& $get 'FullChargeCapacity'), [ref]$full); [void][int]::TryParse((& $get 'CycleCount'), [ref]$cycles)
+                if ($cycles -le 0) { $cycles = -1 }   # 0/leer = vom Akku nicht gemeldet (Akkubericht zeigt "-")
                 if ($design -le 0) { continue }
                 [void]$list.Add([pscustomobject]@{ Name = ((& $get 'Id') + ' ' + (& $get 'Manufacturer')).Trim(); Design = $design; Full = $full; Cycles = $cycles; Health = [int][Math]::Round($full * 100.0 / $design) })
             }
@@ -2466,7 +2692,7 @@ function Get-BatteryHealth {
         for ($i = 0; $i -lt $static.Count; $i++) {
             $design = [int64]$static[$i].DesignedCapacity; if ($design -le 0 -or $i -ge $fullData.Count) { continue }
             $full = [int64]$fullData[$i].FullChargedCapacity
-            [void]$list.Add([pscustomobject]@{ Name = ([string]$static[$i].DeviceName).Trim(); Design = $design; Full = $full; Cycles = $(if ($i -lt $cycleData.Count) { [int]$cycleData[$i].CycleCount } else { -1 }); Health = [int][Math]::Round($full * 100.0 / $design) })
+            [void]$list.Add([pscustomobject]@{ Name = ([string]$static[$i].DeviceName).Trim(); Design = $design; Full = $full; Cycles = $(if ($i -lt $cycleData.Count -and [int]$cycleData[$i].CycleCount -gt 0) { [int]$cycleData[$i].CycleCount } else { -1 }); Health = [int][Math]::Round($full * 100.0 / $design) })
         }
     } catch {}
     return $list.ToArray()
@@ -2569,7 +2795,7 @@ function Invoke-SubscriptionSoftwareCheck {
 
 function Get-KitPreviousSoftware {
     # Zusatzsoftware der letzten früheren Prüfung dieses Kunden (Kit: Systemdiagnose/Leistungsanalyse -> Tech-Zeilen 'HINWEIS Zusatzsoftware:',
-    # Stick: Fehleranalyse -> Detail 'Zusatzsoftware'). Für 'seit der letzten Prüfung entfernt' (ein). Ohne Kundenordner: $null.
+    # Stick: Fehleranalyse -> Detail 'Zusatzsoftware'). Für 'seit der letzten Prüfung entfernt'. Ohne Kundenordner: $null.
     if (-not $VisitDir) { return $null }
     $customerDir = Split-Path -Parent $VisitDir
     if (-not $customerDir -or -not (Test-Path -LiteralPath $customerDir -PathType Container)) { return $null }
@@ -2742,7 +2968,7 @@ function Invoke-BackupUserData {
     $sourceDrive = [IO.Path]::GetPathRoot([IO.Path]::GetFullPath($SourceRoot))
     $rootPath = [IO.Path]::GetPathRoot([IO.Path]::GetFullPath($DestinationRoot))
     if ($rootPath.TrimEnd('\') -ieq $sourceDrive.TrimEnd('\')) { throw 'Quelllaufwerk und Sicherungsziel liegen auf demselben Laufwerk. Wähle ein anderes Ziellaufwerk.' }
-    # Nur in Ordnernamen verbotene Zeichen ersetzen (Komma, Klammern, & usw. sind erlaubt – ein 'ein Kundengerät, Piere').
+    # Nur in Ordnernamen verbotene Zeichen ersetzen (Komma, Klammern, & usw. sind erlaubt – 'Nachname, Vorname').
     $Customer = (($Customer -replace '[\\/:*?"<>|\x00-\x1f]', '_').Trim()).TrimEnd('.', ' ')
     if (-not $Customer -or $Customer -match '^[._ ]+$') { throw 'Bitte einen Kundennamen bzw. eine Auftragsnummer eingeben.' }
     $usersRoot = Join-Path $SourceRoot 'Users'
@@ -3454,7 +3680,7 @@ function Invoke-StartupAnalysis {
         } catch {}
         $diskRetryEvents = @($events | Where-Object { $_.Id -in 153,129 -and $_.ProviderName -match '(?i)disk|stor|nvme|iaStor|uasp' })
         # Kernel-Power 41 und EventLog 6008 beschreiben meist denselben Vorfall (nur einmal zählen); Abschaltungen im Energiesparen
-        # zählen nicht (ein 1x 41 beim Aufwachen + 2x 6008 = fälschlich '3 unerwartete Abschaltungen').
+        # zählen nicht (1x 41 beim Aufwachen + 2x 6008 = fälschlich '3 unerwartete Abschaltungen').
         $all41 = @($events | Where-Object { $_.Id -eq 41 })
         $sleep41 = @($all41 | Where-Object { $x = $null; try { $x = [xml]$_.ToXml() } catch {}; $x -and @($x.Event.EventData.Data | Where-Object { $_.Name -eq 'SleepInProgress' -and [string]$_.'#text' -notin '', '0' }).Count })
         $lone6008 = @($events | Where-Object { $e6008 = $_; $e6008.Id -eq 6008 -and -not @($all41 | Where-Object { [Math]::Abs(($_.TimeCreated - $e6008.TimeCreated).TotalMinutes) -le 10 }).Count })
@@ -3525,7 +3751,7 @@ function Invoke-StartupAnalysis {
         # Wurde ein neueres Update schon entfernt, ist das jetzige nur "wieder aktiv geworden" (Windows setzt dabei das Installationsdatum neu).
         # Ebenso, wenn es erst NACH dem letzten erfolgreichen Start "installiert" wurde – auf einem nicht startenden PC kann das nur eine Entfernung gewesen sein.
         # Nicht bei überholtem Startreparatur-Protokoll: Dann ist ein Update nach dem 'letzten erfolgreichen Start' einfach neu installiert
-        # (ein neues LCU 10248 galt als 'nur wieder aktiv geworden').
+        # (neues LCU 10248 galt als 'nur wieder aktiv geworden').
         $reactivated = ($null -ne $newerRemoved) -or (-not $srtStale -and $null -ne $lastGoodBoot -and $newest.InstallTime -gt $lastGoodBoot)
         if ($reactivated) {
             & $finding ("Update {0} ist vermutlich nur wieder aktiv geworden, weil ein neueres entfernt wurde (Datum {1:dd.MM.yyyy HH:mm} = Zeitpunkt der Entfernung) – es ist nicht die Ursache." -f $newest.Version, $newest.InstallTime)
@@ -3950,6 +4176,11 @@ function Invoke-DriverCheck {
     $notApplicable = @($open | Where-Object { [string]$_.Code -match '(?i)^0x0*103$' })
     if ($notApplicable.Count) { Write-TaskLog ("Treiberpakete ohne passendes Gerät (0x00000103, kein Fehler): {0}" -f ((@($notApplicable | ForEach-Object { $_.Label }) | Select-Object -Unique) -join '; ')) }
     $open = @($open | Where-Object { [string]$_.Code -notmatch '(?i)^0x0*103$' })
+    # Treiber der Xbox-App/Gaming Services: werden bei jedem Update der App neu versucht, Fehler dort sind harmlos (Kunde 18.12.2026).
+    $xboxInf = '(?i)\b(xbox[\w-]*|xvdd|gameflt|gameinput[\w-]*)\.inf\b'
+    $gaming = @($open | Where-Object { ([string]$_.Title + ' ' + [string]$_.Label) -match $xboxInf })
+    if ($gaming.Count) { Write-TaskLog ("Treiberpakete der Xbox-App/Gaming Services nicht installiert (harmlos, wird bei deren Update erneut versucht): {0}" -f ((@($gaming | ForEach-Object { $_.Label }) | Select-Object -Unique) -join '; ')) }
+    $open = @($open | Where-Object { ([string]$_.Title + ' ' + [string]$_.Label) -notmatch $xboxInf })
     foreach ($group in ($open | Group-Object Label | Select-Object -First 10)) {
         $last = $group.Group | Sort-Object Time -Descending | Select-Object -First 1
         & $finding ("Treiberinstallation fehlgeschlagen: {0} – {1}x, zuletzt {2:dd.MM.yyyy HH:mm}; {3}{4}" -f $group.Name, $group.Count, $last.Time, $last.Code, $(if ($last.CodeText) { " ($($last.CodeText))" } else { '' }))
@@ -3981,7 +4212,7 @@ function Invoke-DriverCheck {
     }
     if ($tdr -ge 3) { & $recommend 3 ("Grafiktreiber stürzt ab ({0}x in 30 Tagen neu gestartet): Grafiktreiber mit DDU entfernen und aktuellen Treiber installieren; Temperatur prüfen." -f $tdr) }
     if ($unsigned.Count) { & $recommend 4 ("{0} Treiber nicht signiert ({1}): Herkunft prüfen, durch signierte Herstellertreiber ersetzen bzw. zugehöriges Programm entfernen." -f $unsigned.Count, ((@($unsigned) | Select-Object -First 3) -join '; ')) }
-    if ($open.Count) { & $recommend 4 ("Fehlgeschlagene Treiberinstallationen in 30 Tagen ({0}): betroffene Treiber vom Hersteller neu installieren (Details im Protokoll)." -f @($open | Group-Object Title).Count) }
+    if ($open.Count) { & $recommend 4 ("Fehlgeschlagene Treiberinstallationen in 30 Tagen ({0}): betroffene Treiber vom Hersteller neu installieren (Details im Protokoll)." -f @($open | Group-Object Label).Count) }
     $pnpReal = @($pnpFail.Keys | Where-Object { $_ -ine 'WudfRd' -and $pnpFail[$_] -ge 3 })
     if ($pnpReal.Count) { & $recommend 4 ("Treiber wird wiederholt nicht geladen ({0}): zugehöriges Gerät/Programm prüfen, Treiber neu installieren." -f ($pnpReal -join ', ')) }
     # Inzwischen entfernte Dienste (z. B. von Hand gelöschter Problemtreiber) erzeugen keine neuen Meldungen mehr -> nicht empfehlen.
@@ -4132,6 +4363,26 @@ function Invoke-WlanProfiles {
 # Suche: "winget upgrade" (Textausgabe, Spalten über die Kopfzeile). Fernwartungsprogramme werden nicht angezeigt.
 # ---------------------------------------------------------------------------
 $script:WingetHiddenIds = '(?i)TeamViewer|AnyDesk|RustDesk|Splashtop|RealVNC|TightVNC|UltraVNC|Remote ?Utilities|LogMeIn|ScreenConnect|ConnectWise'
+# Kit 2.05 (aus dem Python-Kit 2.1): installierte Version, die winget nicht erkennt ("Unknown"/"< 1.0")
+$script:WingetUnknownVersion = '(?i)^(unknown|unbekannt|<)'
+# Programme, die sich selbst aktualisieren (bzw. über Windows Update/Hersteller-Werkzeug) – erscheinen nicht in der Liste
+# "Programme ohne winget-Update". Gleiche Liste wie kit_data.SELF_UPDATING im Python-Kit (Platzhalter * wie -like).
+$script:SelfUpdatingPrograms = @(
+    'Google Chrome*', 'Mozilla Firefox*', 'Mozilla Maintenance Service*', 'Mozilla Thunderbird*', 'Microsoft Edge*', 'Brave*', 'Opera*',
+    'Vivaldi*', 'Discord*', 'Spotify*', 'Zoom*', 'Microsoft Teams*', 'Microsoft OneDrive*', 'Dropbox*', 'IONOS HiDrive*', 'Steam*',
+    'Epic Games Launcher*', 'Ubisoft Connect*', 'EA app*', 'GOG GALAXY*', 'Battle.net*', 'Meta Horizon*', 'World of Tanks*',
+    'World of Warships*', 'Oculus*', 'WhatsApp*', 'Signal*', 'Telegram*', 'Skype*', 'TeamViewer*', 'AnyDesk*', 'Adobe Acrobat*',
+    'Adobe Creative Cloud*', 'Logitech G HUB*', 'Logi Options*', 'SteelSeries*', 'Razer Synapse*', 'Corsair iCUE*', 'NZXT CAM*',
+    'Visual Studio Code*', 'Microsoft Visual Studio*', 'Python Launcher*', 'Git*',
+    'Microsoft Office*', 'Microsoft 365*', 'Microsoft Update Health Tools*', 'Microsoft Windows Application Compatibility*',
+    'Microsoft Visual C++*', 'Microsoft .NET*', 'Microsoft Edge WebView2*', 'Windows PC Health Check*', 'Windows-PC-Integritätsprüfung*',
+    'Microsoft GameInput*', 'Update for *', 'Xbox*', 'Copilot*', 'Microsoft Copilot*', 'Fotos*', 'Microsoft Fotos*', 'Microsoft Photos*',
+    '* Treiber*', '* Driver*', '*Grafiktreiber*', '*HD-Audiotreiber*', 'NVIDIA*', 'AMD *', 'Intel*', 'Realtek*', 'Micron*',
+    'Samsung Magician*', 'Lenovo*', 'Dell *', 'HP *', 'ASUS*', 'MSI Center*', 'Brother*', 'Canon*', 'Epson*', '*Anti-Cheat*', 'Denuvo*',
+    'Easy Anti-Cheat*', 'BattlEye*', 'System-Service-Kit*', 'Systemwartung*', 'Wartungsprogramm*', 'Datensicherung*'
+)
+# Spiele (Installationsort/Deinstallationsbefehl) haben eigene Launcher und erscheinen ebenfalls nicht
+$script:GameLocations = '(?i)\\steamapps\\|\\Steam\\|Epic Games|EpicGamesLauncher|Ubisoft|\\EA Games\\|Electronic Arts|GOG Galaxy|\\GOG Games\\|Battle\.net|Riot Games|Wargaming|\\Oculus\\Software\\|\\Meta Horizon\\|steam://'
 
 function Get-WingetPath {
     $command = Get-Command winget.exe -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -4163,27 +4414,71 @@ function Invoke-WingetCommand {
 
 function ConvertFrom-WingetTable {
     # Erste Tabelle der winget-Ausgabe (Kopfzeile + Strichlinie) in Objekte: Name, Id, Version, Available, Source.
-    param([string[]]$Lines)
+    # MinEnd: Spalte, die jede Zeile erreichen muss (3 = Verfügbar bei 'upgrade'; 2 = Version bei 'list', dort fehlt Verfügbar meist).
+    param([string[]]$Lines, [int]$MinEnd = 3)
     $dash = -1
     for ($i = 1; $i -lt $Lines.Count; $i++) { if ($Lines[$i] -match '^-{20,}\s*$') { $dash = $i; break } }
     if ($dash -lt 1) { return @() }
-    $starts = @([regex]::Matches($Lines[$dash - 1], '\S+') | ForEach-Object { $_.Index })
+    $heads = @([regex]::Matches($Lines[$dash - 1], '\S+'))
+    $starts = @($heads | ForEach-Object { $_.Index })
     if ($starts.Count -lt 4) { return @() }
+    # Spalten über die Überschrift zuordnen: bei 'winget list' fehlt "Verfügbar", wenn kein Update bekannt ist (sonst landete
+    # die Quelle in Available). Unbekannte Sprache -> feste Reihenfolge wie bisher.
+    $availCol = $null; $srcCol = $null
+    for ($h = 0; $h -lt $heads.Count; $h++) {
+        if ($null -eq $availCol -and $heads[$h].Value -match '^(?i)(verf|avail)') { $availCol = $h }
+        if ($null -eq $srcCol -and $heads[$h].Value -match '^(?i)(quelle|source)') { $srcCol = $h }
+    }
+    if ($null -eq $availCol -and $null -eq $srcCol) { $availCol = 3; if ($starts.Count -gt 4) { $srcCol = 4 } }
     $result = @()
     for ($i = $dash + 1; $i -lt $Lines.Count; $i++) {
         $line = $Lines[$i]
-        if ($line.Length -lt $starts[3] -or $line -match '^\d+ (Aktualisierung|upgrade|package)') { break }
+        if ($line.Length -lt $starts[$MinEnd] -or $line -match '^\d+ (Aktualisierung|upgrade|package)') { break }
         $cell = { param($n) if ($starts[$n] -ge $line.Length) { return '' }; $end = if ($n + 1 -lt $starts.Count) { [Math]::Min($starts[$n + 1], $line.Length) } else { $line.Length }; return $line.Substring($starts[$n], $end - $starts[$n]).Trim() }
-        $item = [pscustomobject]@{ Name = (& $cell 0); Id = (& $cell 1); Version = (& $cell 2); Available = (& $cell 3); Source = $(if ($starts.Count -gt 4) { & $cell 4 } else { '' }) }
-        if ($item.Id -and $item.Id -notmatch '\s') { $result += $item }
+        $item = [pscustomobject]@{ Name = (& $cell 0); Id = (& $cell 1); Version = (& $cell 2)
+            Available = $(if ($null -ne $availCol) { & $cell $availCol } else { '' }); Source = $(if ($null -ne $srcCol) { & $cell $srcCol } else { '' }) }
+        # ARP-Kennungen (Programme ohne winget-Paket) enthalten oft Leerzeichen: ARP\Machine\X86\Adobe Photoshop CS2 - {…}
+        if ($item.Id -and ($item.Id.StartsWith('ARP\') -or $item.Id -notmatch '\s')) { $result += $item }
     }
     return $result
 }
 
 function Get-WingetUpgrades {
     # Installierte Programme mit verfügbarem Update (ohne Fernwartungsprogramme).
-    $run = Invoke-WingetCommand -Arguments 'upgrade --accept-source-agreements --disable-interactivity' -TimeoutSeconds 180
+    # --include-unknown: auch Programme, deren installierte Version winget nicht erkennt (Kennzeichen "Unknown").
+    $run = Invoke-WingetCommand -Arguments 'upgrade --include-unknown --accept-source-agreements --disable-interactivity' -TimeoutSeconds 180
     return @(ConvertFrom-WingetTable -Lines $run.Lines | Where-Object { $_.Id -notmatch $script:WingetHiddenIds -and $_.Name -notmatch $script:WingetHiddenIds })
+}
+
+function Get-UninstallEntryForWinget {
+    # winget-Id ARP\Machine|User\X64|X86\<Schlüssel> -> Werte des Deinstallationseintrags (leer, wenn nicht lesbar).
+    param([string]$ArpId)
+    if ($ArpId -notmatch '^ARP\\(Machine|User)\\(X64|X86)\\(.+)$') { return @{} }
+    $hive = if ($Matches[1] -eq 'User') { 'HKCU:' } else { 'HKLM:' }
+    $wow = if ($Matches[1] -eq 'Machine' -and $Matches[2] -eq 'X86') { '\WOW6432Node' } else { '' }
+    $out = @{}
+    try {
+        $key = Get-ItemProperty -LiteralPath ('{0}\SOFTWARE{1}\Microsoft\Windows\CurrentVersion\Uninstall\{2}' -f $hive, $wow, $Matches[3]) -ErrorAction Stop
+        foreach ($n in 'InstallLocation', 'UninstallString', 'DisplayIcon', 'SystemComponent', 'ParentKeyName') { if ($null -ne $key.$n) { $out[$n] = $key.$n } }
+    } catch {}
+    return $out
+}
+
+function Get-UnmanagedPrograms {
+    # Klassische Programme, die winget nicht kennt und die sich nicht erkennbar selbst aktualisieren: Objekte Name, Version.
+    # Ausnahmen: $script:SelfUpdatingPrograms und Spiele ($script:GameLocations). Store-Apps aktualisiert der Microsoft Store.
+    $run = Invoke-WingetCommand -Arguments 'list --accept-source-agreements --disable-interactivity' -TimeoutSeconds 180
+    $found = @{}
+    foreach ($item in @(ConvertFrom-WingetTable -Lines $run.Lines -MinEnd 2)) {
+        $name = $item.Name.Trim('"')
+        if ($item.Source -or -not $item.Id.StartsWith('ARP\')) { continue }
+        if (@($script:SelfUpdatingPrograms | Where-Object { $name -like $_ }).Count) { continue }
+        $u = Get-UninstallEntryForWinget -ArpId $item.Id
+        if ($u['SystemComponent'] -eq 1 -or $u['ParentKeyName']) { continue }
+        if ((@('InstallLocation', 'UninstallString', 'DisplayIcon') | ForEach-Object { [string]$u[$_] }) -join ' ' -match $script:GameLocations) { continue }
+        $found[$name] = if ($item.Version -match $script:WingetUnknownVersion) { '' } else { $item.Version }
+    }
+    return @($found.Keys | Sort-Object | ForEach-Object { [pscustomobject]@{ Name = $_; Version = $found[$_] } })
 }
 
 function Get-WingetResultText {
@@ -4213,7 +4508,7 @@ function Invoke-ProgramUpdates {
     foreach ($id in $ids) {
         Write-TaskLog ("Aktualisiere {0} … (Download und Installation, je nach Programm 1–15 Minuten)" -f $id)
         try {
-            $run = Invoke-WingetCommand -Arguments ('upgrade --id "{0}" --exact --silent --accept-package-agreements --accept-source-agreements --disable-interactivity' -f $id) -TimeoutSeconds 1800
+            $run = Invoke-WingetCommand -Arguments ('upgrade --id "{0}" --exact --silent --include-unknown --accept-package-agreements --accept-source-agreements --disable-interactivity' -f $id) -TimeoutSeconds 1800
             $text = Get-WingetResultText $run.Code
             foreach ($l in @($run.Lines | Select-Object -Last 4)) { Write-TaskLog ("  winget: {0}" -f $l.Trim()) }
             Write-TaskLog ("Programm-Update: {0} – {1}" -f $id, $text)
@@ -4223,10 +4518,19 @@ function Invoke-ProgramUpdates {
     }
     Write-TaskLog ("Programme aktualisiert: {0} von {1}." -f $ok, $ids.Count)
     if ($reboot) { Write-TaskLog 'Neustart erforderlich, um die Updates abzuschließen.' }
+    # Programme, die winget nicht kennt und die sich nicht selbst aktualisieren: nur auflisten (Kit 2.05)
+    $manual = @()
+    try { $manual = @(Get-UnmanagedPrograms) } catch { Write-TaskLog ("Programme ohne winget: nicht ermittelbar ({0})" -f $_.Exception.Message) }
+    if ($manual.Count) {
+        Write-TaskLog ("Programme ohne winget-Update ({0}) – im Programm selbst bzw. beim Hersteller prüfen:" -f $manual.Count)
+        foreach ($m in $manual) { Write-TaskLog ("  {0}{1}" -f $m.Name, $(if ($m.Version) { "  ($($m.Version))" } else { '' })) }
+        $names = (@($manual | Select-Object -First 8 | ForEach-Object { $_.Name }) -join ', ') + $(if ($manual.Count -gt 8) { " und $($manual.Count - 8) weitere" } else { '' })
+        Write-TaskLog ("EMPFEHLUNG: Programme ohne automatische Updates im Programm selbst bzw. auf der Herstellerseite aktualisieren: {0}." -f $names)
+    }
 }
 
 # ---------------------------------------------------------------------------
-# Netzwerk prüfen und zurücksetzen (Kit 2.00,, Fall ein Kundengerät: Google lässt sich aufrufen und anpingen,
+# Netzwerk prüfen und zurücksetzen (Kit 2.00,, Fall z. B. Google lässt sich aufrufen und anpingen,
 # andere Webseiten laufen in eine Zeitüberschreitung). Typische Ursachen für dieses Bild:
 #  - MTU-"Schwarzes Loch": große Pakete gehen verloren; Google begrenzt die Paketgröße selbst bzw. nutzt QUIC (UDP) -> geht.
 #  - Reste deinstallierter Virenschutzprogramme (WFP-/NDIS-Filtertreiber), fremde Winsock-Einträge (LSP),
@@ -4912,9 +5216,22 @@ function Get-KitReportsBase {
     return (Join-Path $root 'Berichte-Logs')
 }
 
+function ConvertTo-KitLatinName {
+    # Gemischte Schreibweise (lateinisch + kyrillisch, z. B. "Аndrey" mit russischer Tastatur): kyrillische Doppelgänger durch
+    # lateinische Buchstaben ersetzen, damit derselbe Kunde nicht zwei Ordner bekommt (Kunde 18.12.2026). Rein kyrillische Namen bleiben.
+    param([string]$Name)
+    if ($Name -cmatch '[A-Za-z]' -and $Name -match '[Ѐ-ӿ]') {
+        $from = 'АВЕКМНОРСТУХаеорсухіјѕІЈЅ'; $to = 'ABEKMHOPCTYXaeopcyxijsIJS'
+        $sb = New-Object System.Text.StringBuilder
+        foreach ($ch in $Name.ToCharArray()) { $i = $from.IndexOf($ch); [void]$sb.Append($(if ($i -ge 0) { $to[$i] } else { $ch })) }
+        return $sb.ToString()
+    }
+    return $Name
+}
+
 function ConvertTo-KitFolderName {
     param([string]$Name)
-    $n = (([string]$Name) -replace '[\\/:*?"<>|\x00-\x1F]+','_').Trim().Trim('.')
+    $n = ((ConvertTo-KitLatinName ([string]$Name)) -replace '[\\/:*?"<>|\x00-\x1F]+','_').Trim().Trim('.')
     if ($n.Length -gt 60) { $n = $n.Substring(0,60).Trim() }
     return $n
 }
@@ -5052,6 +5369,29 @@ function Save-KitSessionState {
         Write-KitFileSafe (Join-Path $vd 'Kit-Sitzung.json') $json
         Write-KitFileSafe (Get-KitSessionPointerFile) $json
     } catch {}
+}
+
+function Remove-KitEmptyVisit {
+    # Sitzung ohne Aufgaben/Haken beim Schließen wieder entfernen (sonst bleiben leere Ordner auf dem Stick, Andrey 18.12.2026).
+    # Nur wenn im Sitzungsordner außer Kit-Sitzung.json nichts liegt (leere Unterordner); Kundenordner nur, wenn er danach leer ist.
+    try {
+        if (-not $script:Visit -or -not $script:Visit.VisitDir) { return $false }
+        if ($script:SessionTasks -and $script:SessionTasks.Count) { return $false }
+        if ($script:StepManual -and @($script:StepManual.Values | Where-Object { $_ }).Count) { return $false }
+        $vd = [string]$script:Visit.VisitDir
+        if (-not (Test-Path -LiteralPath $vd -PathType Container)) { return $false }
+        $files = @(Get-ChildItem -LiteralPath $vd -File -Force | Where-Object { $_.Name -notin 'Kit-Sitzung.json', 'Kit-Sitzung.json.tmp' }) +
+                 @(Get-ChildItem -LiteralPath $vd -Directory -Force | ForEach-Object { Get-ChildItem -LiteralPath $_.FullName -Recurse -File -Force })
+        if ($files.Count) { return $false }
+        Remove-Item -LiteralPath $vd -Recurse -Force -ErrorAction Stop
+        $ptr = Get-KitSessionPointerFile
+        if (Test-Path -LiteralPath $ptr) {
+            try { $s = [IO.File]::ReadAllText($ptr, [Text.Encoding]::UTF8) | ConvertFrom-Json; if (([string]$s.VisitRel).TrimEnd('\') -eq ((Split-Path -Leaf (Split-Path -Parent $vd)) + '\' + (Split-Path -Leaf $vd))) { Remove-Item -LiteralPath $ptr -Force } } catch {}
+        }
+        $folder = Split-Path -Parent $vd; $base = (Get-KitReportsBase).TrimEnd('\')
+        if ((Split-Path -Parent $folder) -eq $base -and -not @(Get-ChildItem -LiteralPath $folder -Force).Count) { Remove-Item -LiteralPath $folder -Force }
+        return $true
+    } catch { return $false }
 }
 
 function Get-KitSessionOffer {
@@ -5205,7 +5545,13 @@ $script:ReportLinePatterns = @(
     '^Neustart erforderlich',
     '^Kein Wiederherstellungspunkt angelegt',
     '^Treiberquelle des Herstellers',
-    '^(WARNUNG|FEHLER|Startfehler):'
+    '^(WARNUNG|FEHLER|Startfehler):',
+    '^Akku .+: \d+ % der ursprünglichen Kapazität',
+    '^Akku: vorhanden, Zustand nicht lesbar',
+    '^Ohne Fehler, aber nur \d+ min',
+    '^Erfolgreich: \d+ min ohne Rechenfehler',
+    '^Windows-Speicherdiagnose:',
+    '^Treiberpakete der Xbox-App'
 )
 
 function Get-ReportResultLines {
@@ -5391,6 +5737,20 @@ function Get-CustomerNotesFromLog {
     if ($LogText -match 'HINWEIS Intel-Prozessor Verdacht Schaden:') { & $add 'Befund' 'Der Prozessor gehört zu einer Intel-Serie mit bekanntem, vom Hersteller bestätigtem Stabilitätsfehler, und Windows zeigt bereits passende Abstürze bzw. Hardwarefehler. Der Prozessor kann geschädigt sein; ein Belastungstest klärt das, ein Austausch erfolgt dann über die Herstellergarantie.' }
     elseif ($LogText -match 'HINWEIS Intel-Prozessor:') { & $add 'Befund' 'Der Prozessor gehört zu einer Intel-Serie mit bekanntem, vom Hersteller bestätigtem Stabilitätsfehler. Ein BIOS-Update schützt ihn vor Schäden; wir empfehlen es zeitnah.' }
     if ($LogText -match 'HINWEIS Problemtreiber:') { & $add 'Befund' 'Auf dem Computer ist ein veralteter Treiber eines älteren Brenn- bzw. Bildbearbeitungsprogramms installiert. Mit den aktuellen Windows-Updates kann er verhindern, dass Windows startet (von Microsoft bestätigter Fehler).' }
+    # Hardwaretest (CPU/RAM) und Akku in Kundensprache (Kunde 18.12.2026: stand nur im Protokoll)
+    $st = [regex]::Match($LogText, 'FEHLER: Rechenfehler bzw\. Absturz im Belastungstest \((\d+) min')
+    if ($st.Success) { & $add 'Befund' ('Im Belastungstest ({0} Minuten) hat der Prozessor falsch gerechnet bzw. der Computer ist abgestürzt. Das deutet auf instabile oder beschädigte Hardware hin (Prozessor, Arbeitsspeicher, Kühlung).' -f $st.Groups[1].Value) }
+    else {
+        $st = [regex]::Match($LogText, 'Erfolgreich: (\d+) min ohne Rechenfehler')
+        if ($st.Success) { & $add 'Befund' ('Belastungstest von Prozessor und Arbeitsspeicher: {0} Minuten ohne Fehler.' -f $st.Groups[1].Value) }
+        else {
+            $st = [regex]::Match($LogText, 'Ohne Fehler, aber nur (\d+) min')
+            if ($st.Success) { & $add 'Hinweis' ('Ein kurzer Belastungstest ({0} Minuten) lief ohne Fehler. Für eine sichere Aussage zur Stabilität ist ein längerer Test (30–60 Minuten) nötig.' -f $st.Groups[1].Value) }
+        }
+    }
+    $bat = [regex]::Match($LogText, 'Akku [^\r\n:]*: (\d+) % der ursprünglichen Kapazität')
+    # unter 70 % kommt der Kundentext über die Empfehlung "Akku verschlissen"
+    if ($bat.Success -and [int]$bat.Groups[1].Value -ge 70 -and [int]$bat.Groups[1].Value -lt 85) { & $add 'Hinweis' ('Der Akku hat noch {0} % seiner ursprünglichen Kapazität (normale Alterung, ein Austausch ist noch nicht nötig).' -f $bat.Groups[1].Value) }
     $netFixes = @([regex]::Matches($LogText, 'NETZWERK BEHOBEN: ([^\r\n(]+)') | ForEach-Object { $_.Groups[1].Value.Trim().TrimEnd('.', ' ', '–') } | Select-Object -Unique)
     if ($netFixes.Count) { & $add 'Befund' ('Netzwerkeinstellungen wurden bereinigt: {0}.' -f ($netFixes -join '; ')) }
     $netCheck = [regex]::Match($LogText, 'Netzwerk-Kontrolle: vorher (\d+) von (\d+), jetzt (\d+) von (\d+)')
@@ -5464,7 +5824,7 @@ function Show-KitCustomerDialog {
 
 function Complete-KitCustomerDialog {
     $d = $script:CustDlg; if (-not $d) { return }
-    $name = $d.Box.Text.Trim()
+    $name = ConvertTo-KitLatinName $d.Box.Text.Trim()
     $sel = if ($d.List.SelectedItems.Count) { $d.List.SelectedItems[0].Tag } else { $null }
     if (-not $name) { $name = 'Ohne Kundenname' }
     $folder = ConvertTo-KitFolderName $name
@@ -5607,7 +5967,7 @@ function Get-FinalReportPath {
 }
 
 function Get-FinalMainCause {
-    # Hauptursache (bekannter Problemtreiber, z. B. PxHlpa64.sys) und ihr aktueller Stand für die Kundenberichte (ein).
+    # Hauptursache (bekannter Problemtreiber, z. B. PxHlpa64.sys) und ihr aktueller Stand für die Kundenberichte.
     # Records: Datensätze in zeitlicher Reihenfolge (Source Stick/Kit, Details Name/Value, Tech-Zeilen). Rückgabe $null oder File/Cause/State/Fixed.
     param([object[]]$Records)
     $known = @($script:KnownProblemDrivers | ForEach-Object { [string]$_.File })
@@ -5641,6 +6001,26 @@ function Get-FinalMainCause {
     return [pscustomobject]@{ File = $file; Cause = $cause; State = $text; Fixed = ($state -ne 'vorhanden') }
 }
 
+# ---- QR-Code mit russischer Fassung des Kundenteils (Kunde 18.12.2026) ----
+# Übersetzung und QR-Erzeugung: GUI-Assets\bericht-qr-ru.js (gleiche Datei wie assets\ im Python-Kit). Läuft im Browser, ohne Internet.
+$script:QrRuStyle = '.kopf{display:flex;gap:4mm;align-items:flex-start} .kopf table.meta{flex:1;width:auto} .qr-ru{width:42mm;flex:none;text-align:center;page-break-inside:avoid;break-inside:avoid} #qr-ru-code svg{width:40mm;height:40mm;display:block;margin:0 auto} .qr-ru-t{font-size:7.5pt;line-height:1.25;color:#172333} .qr-ru-t span{color:#666}'
+
+function Test-KitWindowsRussian {
+    # Russisches Windows (Anzeige- oder Installationssprache) – der Bericht entsteht am Kunden-PC.
+    try { return ([Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName -eq 'ru' -or [Globalization.CultureInfo]::InstalledUICulture.TwoLetterISOLanguageName -eq 'ru') } catch { return $false }
+}
+
+function New-KitQrRuBlock {
+    # Kasten (oben rechts neben Kunde/Datum) mit QR-Code; Daten = deutsche Kundensätze, das Skript übersetzt sie.
+    param([hashtable]$Data)
+    $jsPath = Join-Path $PSScriptRoot 'GUI-Assets\bericht-qr-ru.js'
+    if (-not (Test-Path -LiteralPath $jsPath -PathType Leaf)) { return '' }
+    $js = [IO.File]::ReadAllText($jsPath, [Text.Encoding]::UTF8)
+    $json = ($Data | ConvertTo-Json -Depth 5 -Compress).Replace('</', '<\/')
+    return ('<div id="qr-ru" class="qr-ru" style="display:none"><div id="qr-ru-code"></div><div class="qr-ru-t"><b>Отчёт на русском:</b> отсканируйте камерой телефона<br><span>Russische Fassung: mit dem Handy scannen</span></div></div>' +
+        '<script type="application/json" id="qr-ru-data">' + $json + '</script><script>' + $js + '</script>')
+}
+
 function ConvertTo-FinalMainCauseHtml {
     param($Main)
     if (-not $Main) { return '' }
@@ -5658,7 +6038,7 @@ function New-FinalReportHtml {    # Nur der Kundenteil: alle Sitzungen chronolog
     $lastKit = @($all | Where-Object { $_.Source -eq 'Kit' } | ForEach-Object { $_.Start } | Sort-Object) | Select-Object -Last 1
     # Startet Windows inzwischen wieder (spätere Arbeiten im laufenden Windows), gelten Startbefunde/-empfehlungen als Vergangenheit.
     $runsLater = { param($r) ($r.Source -eq 'Stick' -and $lastKit -and $lastKit -gt $r.Start) }
-    # Überholte Ergebnisse (ein): Lief dieselbe Kit-Prüfung später erneut (abgeschlossen), gelten nur deren Befunde und
+    # Überholte Ergebnisse : Lief dieselbe Kit-Prüfung später erneut (abgeschlossen), gelten nur deren Befunde und
     # Empfehlungen; Sätze über Erledigtes (wurde/behoben/repariert/entfernt/abgeschaltet) bleiben. Zusatzsoftware: Stand der letzten Prüfung,
     # zwischenzeitlich entfernte Programme als Befund.
     $swTitles = @('Windows-Systemdiagnose', 'Leistungsanalyse', 'Fehleranalyse (Startproblem)')
@@ -5705,7 +6085,7 @@ function New-FinalReportHtml {    # Nur der Kundenteil: alle Sitzungen chronolog
                 # Windows lief danach wieder: "PC normal starten" ist erledigt.
                 if ($w -match '^PC normal starten' -and $w -notmatch 'Programm') { continue }
                 if ($w -match '^PC normal starten; danach das zugehörige Programm') {
-                    # Spätere Kit-Prüfung findet den Problemtreiber gar nicht mehr (Datei gelöscht, nicht nur umbenannt) -> erledigt (ein).
+                    # Spätere Kit-Prüfung findet den Problemtreiber gar nicht mehr (Datei gelöscht, nicht nur umbenannt) -> erledigt.
                     $drvCheck = @($all | Where-Object { $_.Source -eq 'Kit' -and $_.Start -gt $r.Start -and @($_.Tech | Where-Object { [string]$_ -match '^Bekannte Problemtreiber .*keine gefunden' }).Count }) | Select-Object -Last 1
                     if ($drvCheck -and -not @($drvCheck.Tech | Where-Object { [string]$_ -match '^Problemtreiber \S+: abgeschaltet' }).Count) { continue }
                     $w = if (@($all | ForEach-Object { $_.Details } | Where-Object { [string]$_.Name -eq 'Treiber deaktiviert' -and [string]$_.Value -match '(?i)PxHlpa64' }).Count) { 'Ältere Brennsoftware (z. B. Roxio, Sonic, Corel) bzw. Photoshop Elements aktualisieren oder deinstallieren, falls nicht benötigt. Der abgeschaltete Treiber wird für Windows nicht gebraucht.' } else { 'Das Programm, zu dem der abgeschaltete Treiber gehört, aktualisieren oder deinstallieren.' }
@@ -5725,11 +6105,13 @@ function New-FinalReportHtml {    # Nur der Kundenteil: alle Sitzungen chronolog
     [void]$b.AppendLine('table.hw{font-size:9.5pt;line-height:1.3} table.hw th,table.hw td{padding:0.9mm 1.8mm;border:1px solid #ccd5df;text-align:left;vertical-align:top} table.hw th{background:#edf3fa;width:24mm;white-space:nowrap}')
     [void]$b.AppendLine('ul.kunde{margin:1mm 0 0 5mm;padding:0} ul.kunde li{margin:1mm 0;font-size:11pt} .ok{color:#0a7a2f;font-weight:600} .warn{color:#a15c00;font-weight:600} .err{color:#b00020;font-weight:600} .zeit{color:#666;font-size:9pt;font-weight:normal} tr.sitzung td{background:#edf3fa;font-weight:600;color:#0047ab;font-size:9.5pt}')
     [void]$b.AppendLine('.fuss{margin-top:5mm;font-size:8.5pt;color:#777} .tech{page-break-before:always;break-before:page} ul.mono{font-family:Consolas,monospace;font-size:8.3pt;color:#333;margin:1.5mm 0 0 5mm;padding:0} table.det td{font-size:9.5pt} ol.plan>li{margin:2mm 0} .grund{color:#444;font-size:9.5pt} @media print{.noprint{display:none}}')
+    $ru = Test-KitWindowsRussian
+    if ($ru) { [void]$b.AppendLine($script:QrRuStyle) }
     [void]$b.AppendLine('</style></head><body><p class="noprint" style="background:#fff7d6;padding:2mm 3mm;border:1px solid #e0c96a">Zum Drucken: Strg+P (A4).</p>')
     if ($LogoBase64) { [void]$b.AppendLine(('<img class="letterhead" alt="Briefkopf" src="data:image/png;base64,{0}">' -f $LogoBase64)) }
     $head = @($HeaderLines | Where-Object { $_ -and $_.Trim() }); if ($head.Count) { [void]$b.AppendLine(('<p style="font-size:9.5pt;color:#444">{0}</p>' -f (($head | ForEach-Object { & $h $_ }) -join '<br>'))) }
     # ==================== Seite 1: Kunde ====================
-    [void]$b.AppendLine('<h1>Abschlussbericht Computer-Service</h1><table class="meta">')
+    [void]$b.AppendLine('<h1>Abschlussbericht Computer-Service</h1>' + $(if ($ru) { '<div class="kopf">' } else { '' }) + '<table class="meta">')
     [void]$b.AppendLine(('<tr><td class="n">Kunde / Auftrag</td><td><b>{0}</b></td></tr>' -f (& $h $Customer)))
     $first = $all[0].Start; $lastEnd = @($all | ForEach-Object { if ($_.End) { $_.End } else { $_.Start } } | Sort-Object) | Select-Object -Last 1
     $period = if ($first.Date -eq $lastEnd.Date) { '{0:dd.MM.yyyy}, {0:HH:mm} – {1:HH:mm} Uhr' -f $first, $lastEnd } else { '{0:dd.MM.yyyy HH:mm} – {1:dd.MM.yyyy HH:mm} Uhr' -f $first, $lastEnd }
@@ -5737,6 +6119,7 @@ function New-FinalReportHtml {    # Nur der Kundenteil: alle Sitzungen chronolog
     [void]$b.AppendLine(('<tr><td class="n">Bericht erstellt</td><td>{0:dd.MM.yyyy}</td></tr>' -f $now))
     if ($ComputerName) { [void]$b.AppendLine(('<tr><td class="n">Computer</td><td>{0}</td></tr>' -f (& $h $ComputerName))) }
     [void]$b.AppendLine('</table>')
+    $qrAt = $b.Length   # QR-Kasten und Ende von <div class="kopf"> kommen hierhin, wenn alle Sätze feststehen
     if ($Hardware) {
         [void]$b.AppendLine('<h2>System- und Hardwareausstattung</h2><table class="hw"><tbody>')
         foreach ($pair in @(@('Gerät', $Hardware.Device, 'Windows', $Hardware.Windows), @('CPU', $Hardware.CPU, 'Mainboard', $Hardware.Mainboard), @('RAM', $Hardware.RAM, 'Grafikkarte(n)', $Hardware.Graphics))) { [void]$b.AppendLine(('<tr><th>{0}</th><td>{1}</td><th>{2}</th><td>{3}</td></tr>' -f (& $hw $pair[0]), (& $hw $pair[1]), (& $hw $pair[2]), (& $hw $pair[3]))) }
@@ -5753,7 +6136,7 @@ function New-FinalReportHtml {    # Nur der Kundenteil: alle Sitzungen chronolog
         foreach ($r in @($s.Records)) {
             $cls = 'ok'; $text = 'Erfolgreich abgeschlossen'
             switch ([string]$r.Status) { 'Hinweis' { $cls = 'warn'; $text = 'Abgeschlossen mit Hinweis' } 'Abgebrochen' { $cls = 'warn'; $text = 'Abgebrochen – keine Änderungen' } 'Fehler' { $cls = 'err'; $text = 'Nicht erfolgreich' } 'Erfolgreich' {} default { $text = [string]$r.Status } }
-            # Sicherung, die vor dem Kopieren endete (Abbruch, ungültige Eingabe, kein Ziel): keine Fehlermeldung für den Kunden (ein).
+            # Sicherung, die vor dem Kopieren endete (Abbruch, ungültige Eingabe, kein Ziel): keine Fehlermeldung für den Kunden.
             if ([string]$r.TaskId -match '^(Backup|backup_data)$' -and [string]$r.Status -in 'Fehler', 'Abgebrochen' -and -not @($r.Tech | Where-Object { $_ }).Count -and -not @($r.Details | Where-Object { $_ }).Count) { $cls = 'neutral'; $text = 'Keine Sicherung angelegt' }
             [void]$b.AppendLine(('<tr><td>{0} <span class="zeit">({1:HH:mm} Uhr)</span></td><td class="{2}">{3}</td></tr>' -f (& $h $r.Title), $r.Start, $cls, (& $h $text)))
         }
@@ -5762,6 +6145,16 @@ function New-FinalReportHtml {    # Nur der Kundenteil: alle Sitzungen chronolog
     if ($recs.Count) { [void]$b.AppendLine('<h2>Unsere Empfehlung</h2><ul class="kunde">'); foreach ($r in ($recs | Select-Object -First 6)) { [void]$b.AppendLine(('<li>{0}</li>' -f (& $h $r))) }; [void]$b.AppendLine('</ul>') }
     if ($notes.Count) { [void]$b.AppendLine('<h2>Weitere Hinweise (nicht kritisch)</h2><ul class="kunde">'); foreach ($n in $notes) { [void]$b.AppendLine(('<li>{0}</li>' -f (& $h $n))) }; [void]$b.AppendLine('</ul>') }
     if ($Remark) { [void]$b.AppendLine(('<h2>Bemerkung</h2><p>{0}</p>' -f ((& $h $Remark) -replace "`r?`n", '<br>'))) }
+    if ($ru) {
+        $doneRows = New-Object 'System.Collections.Generic.List[object]'
+        foreach ($s in $sessions) { foreach ($r in @($s.Records)) {
+            $text = switch ([string]$r.Status) { 'Hinweis' { 'Abgeschlossen mit Hinweis' } 'Abgebrochen' { 'Abgebrochen – keine Änderungen' } 'Fehler' { 'Nicht erfolgreich' } default { 'Erfolgreich abgeschlossen' } }
+            $doneRows.Add([string[]]@([string]$r.Title, $text)) } }
+        $qr = New-KitQrRuBlock @{ kind = 'final'; customer = [string]$Customer; date = $now.ToString('dd.MM.yyyy'); device = $(if ($Hardware) { [string]$Hardware.Device } else { '' })
+            main = $(if ($main) { [string[]]@($main.Cause, $main.State) } else { [string[]]@() }); found = [string[]]@($plain); done = $doneRows.ToArray()
+            recs = [string[]]@($recs | Select-Object -First 6); notes = [string[]]@($notes); remark = [string]$Remark }
+        [void]$b.Insert($qrAt, $qr + '</div>')
+    }
     # Nur Kundenteil (Abschluss der Reparatur); Technikdetails stehen in den Einzelberichten der Sitzungen (bewusst kein Hinweis darauf im Kundenbericht).
     [void]$b.AppendLine(('<p class="fuss">{0} · erstellt {1:dd.MM.yyyy HH:mm}</p></body></html>' -f (& $h $MadeWith), $now))
     return $b.ToString()
@@ -5806,7 +6199,11 @@ function ConvertTo-KitTaskJson {
                 }
             } catch {}
         }
-    } elseif ($Record.Status) { $tech = @([string]$Record.Status) }
+    } elseif ($Record.Status) {
+        $tech = @([string]$Record.Status)
+        # z. B. CPU-Belastungstest (Ergebnis nur als Status, ohne Protokolldatei) -> Kundensatz
+        foreach ($n in @(Get-CustomerNotesFromLog ([string]$Record.Status))) { if ($n.Kind -eq 'Befund') { if (-not $plain.Contains($n.Text)) { [void]$plain.Add($n.Text) } } elseif (-not $notes.Contains($n.Text)) { [void]$notes.Add($n.Text) } }
+    }
     $fmt = 'yyyy-MM-dd HH:mm:ss'; $inv = [Globalization.CultureInfo]::InvariantCulture
     $start = if ($Record.StartedAt) { $Record.StartedAt } else { Get-Date }; $end = if ($Record.FinishedAt) { $Record.FinishedAt } else { $start }
     return [pscustomobject]@{ TaskId = [string]$Record.Task; Title = [string]$Record.Task; Status = $status; Message = [string]$Record.Status; Start = $start.ToString($fmt, $inv); End = $end.ToString($fmt, $inv); Version = $script:KitVersion
@@ -5907,17 +6304,20 @@ function New-SessionReportHtml {
     [void]$builder.AppendLine('table{border-collapse:collapse;width:100%} th,td{border:1px solid #ccd5df;padding:1.2mm 2mm;text-align:left;vertical-align:top} th{background:#edf3fa} .meta td{border:none;padding:0.5mm 2mm} .meta td.n{width:38mm;color:#555} .letterhead{display:block;width:140mm;max-width:100%;height:auto;margin:0 0 3mm}')
     [void]$builder.AppendLine('table.hw{font-size:9.5pt;line-height:1.3} table.hw th,table.hw td{padding:0.9mm 1.8mm} table.hw th{width:24mm;white-space:nowrap} ul.kunde{margin:1mm 0 0 5mm;padding:0} ul.kunde li{margin:1mm 0;font-size:11pt} .ok{color:#0a7a2f;font-weight:600} .warn{color:#a15c00;font-weight:600} .err{color:#b00020;font-weight:600}')
     [void]$builder.AppendLine('.fuss{margin-top:5mm;font-size:8.5pt;color:#777} .tech{page-break-before:always;break-before:page} ul.results{font-size:9.5pt;line-height:1.45;margin:1mm 0 0 5mm;padding:0} ol.plan>li{margin:2mm 0} .grund{color:#444;font-size:9.5pt} @media print{.noprint{display:none}}')
+    $ru=Test-KitWindowsRussian
+    if($ru){[void]$builder.AppendLine($script:QrRuStyle)}
     [void]$builder.AppendLine('</style></head><body><p class="noprint" style="background:#fff7d6;padding:2mm 3mm;border:1px solid #e0c96a">Zum Drucken: Strg+P (A4). Der Technikerteil beginnt auf einer neuen Seite.</p>')
     if($logoData){[void]$builder.AppendLine(('<img class="letterhead" alt="Briefkopf" src="data:image/png;base64,{0}">' -f $logoData))}
     $headerPath=Join-Path $PSScriptRoot 'Bericht-Kopf.txt'
     if(Test-Path -LiteralPath $headerPath -PathType Leaf){$headerLines=@([IO.File]::ReadAllLines($headerPath,[Text.Encoding]::UTF8) | Where-Object {$_.Trim()}); if($headerLines.Count){[void]$builder.AppendLine(('<p style="font-size:9.5pt;color:#444">{0}</p>' -f (($headerLines | ForEach-Object {& $h $_}) -join '<br>')))}}
     # ==================== Seite 1: Kunde ====================
-    [void]$builder.AppendLine('<h1>Einzelbericht Computer-Service</h1><table class="meta">')
+    [void]$builder.AppendLine('<h1>Einzelbericht Computer-Service</h1>'+$(if($ru){'<div class="kopf">'}else{''})+'<table class="meta">')
     $customer=if($script:Visit){$script:Visit.Customer}else{$script:ReportCustomer}
     if($customer){[void]$builder.AppendLine(('<tr><td class="n">Kunde / Auftrag</td><td><b>{0}</b></td></tr>' -f (& $h $customer)))}
     [void]$builder.AppendLine(('<tr><td class="n">Datum</td><td>{0}</td></tr><tr><td class="n">Gerät</td><td>{1} ({2})</td></tr>' -f $now.ToString('dd.MM.yyyy'),(& $h $systemInfo.Device),(& $h $env:COMPUTERNAME)))
     if($script:SessionStartedAt){[void]$builder.AppendLine(('<tr><td class="n">Bearbeitungszeit</td><td>{0:HH:mm} – {1:HH:mm} Uhr</td></tr>' -f $script:SessionStartedAt,$now))}
     [void]$builder.AppendLine('</table>')
+    $qrAt=$builder.Length   # QR-Kasten und Ende von <div class="kopf"> (Sätze stehen erst weiter unten fest)
     $hw={param($v) (ConvertTo-ReportHtmlText $v) -replace "`r?`n",'<br>'}
     [void]$builder.AppendLine('<h2>System- und Hardwareausstattung</h2><table class="hw"><tbody>')
     foreach($pair in @(@('Gerät',$systemInfo.Device,'Windows',$systemInfo.Windows),@('CPU',$systemInfo.CPU,'Mainboard',$systemInfo.Mainboard),@('RAM',$systemInfo.RAM,'Grafikkarte(n)',$systemInfo.Graphics))){[void]$builder.AppendLine(('<tr><th>{0}</th><td>{1}</td><th>{2}</th><td>{3}</td></tr>' -f (& $hw $pair[0]),(& $hw $pair[1]),(& $hw $pair[2]),(& $hw $pair[3])))}
@@ -5941,6 +6341,18 @@ function New-SessionReportHtml {
     [void]$builder.AppendLine('</table>')
     if($repairs.Count){[void]$builder.AppendLine('<h2>Unsere Empfehlung</h2><ul class="kunde">');foreach($r in ($repairs | Select-Object -First 3)){[void]$builder.AppendLine(('<li><b>{0}</b></li>' -f (& $h $r)))};[void]$builder.AppendLine('</ul>')}
     if($customerNotes.Count){[void]$builder.AppendLine('<h2>Weitere Hinweise (nicht kritisch)</h2><ul class="kunde">');foreach($n in $customerNotes){[void]$builder.AppendLine(('<li>{0}</li>' -f (& $h $n)))};[void]$builder.AppendLine('</ul>')}
+    if($ru){
+        $doneRows=New-Object 'System.Collections.Generic.List[object]'
+        foreach($record in $completedTasks){
+            $text=if($null -eq $record.ExitCode){[string]$record.Status}else{switch([int]$record.ExitCode){0{'Erfolgreich abgeschlossen'}2{'Abgeschlossen mit Hinweisen'}default{'Nicht erfolgreich'}}}
+            $doneRows.Add([string[]]@([string]$record.Task,$text))
+        }
+        if($completedTasks.Count){try{foreach($row in @(Get-KitBeforeAfterRows)){$doneRows.Add([string[]]@([string]$row[0],[string]$row[1]))}}catch{}}
+        $qr=New-KitQrRuBlock @{kind='session';customer=[string]$customer;date=$now.ToString('dd.MM.yyyy');device=[string]$systemInfo.Device
+            main=$(if($main){[string[]]@($main.Cause,$main.State)}else{[string[]]@()});found=[string[]]@($plainList);done=$doneRows.ToArray()
+            recs=[string[]]@($repairs | Select-Object -First 3);notes=[string[]]@($customerNotes)}
+        [void]$builder.Insert($qrAt,$qr+'</div>')
+    }
     [void]$builder.AppendLine('<p class="fuss">Technische Einzelheiten stehen im Technikerteil auf der folgenden Seite.</p>')
     # ==================== Ab neuer A4-Seite: Technikerteil ====================
     [void]$builder.AppendLine('<div class="tech"><h1>Technikerteil</h1><table class="meta">')
@@ -7300,15 +7712,17 @@ function Get-TaskWizard {
         'program_updates'{
             $ctx.SafeMode=Test-SafeMode; $ctx.Protection=if($ctx.SafeMode){$null}else{Get-SystemProtectionState}
             $pick=@{Nav='Programme wählen';Title='Welche Programme sollen aktualisiert werden?';Kind='check';Key='programs'
-                Text='Installierte Programme, für die winget (Windows-Paketmanager) eine neuere Version kennt. Neue Hauptversionen sind abgewählt – sie können kostenpflichtig sein oder sich anders bedienen; mit dem Kunden klären. Programme, die winget nicht kennt, erscheinen nicht. (Die Suche dauert bis zu einer Minute.)'
+                Text='Installierte Programme, für die winget (Windows-Paketmanager) eine neuere Version kennt. Neue Hauptversionen sind abgewählt – sie können kostenpflichtig sein oder sich anders bedienen; mit dem Kunden klären. „Version unbekannt“: winget erkennt die installierte Version nicht; das Update installiert die aktuelle Version darüber (abgewählt, bei Bedarf anhaken). Programme, die winget nicht kennt, stehen danach im Protokoll. (Die Suche dauert bis zu einer Minute.)'
                 Init={param($ctx,$page)
                     if($ctx.SafeMode){$page.Error='Im abgesicherten Modus funktioniert winget nicht zuverlässig. Bitte Windows normal starten.'; return}
                     $list=@(); try{$list=@(Get-WingetUpgrades)}catch{$page.Error=$_.Exception.Message; return}
                     if(-not $list.Count){$page.Error='Alle Programme, die winget kennt, sind aktuell.'; return}
                     $page.Items=@($list | ForEach-Object {
                         $major={param($v) if([string]$v -match '^\D*(\d+)'){[int]$Matches[1]}else{-1}}
-                        $newMajor=((& $major $_.Version) -ge 0 -and (& $major $_.Available) -gt (& $major $_.Version))
-                        @{Title=[string]$_.Name;Sub=('{0}  ·  {1} → {2}' -f $_.Id,$_.Version,$_.Available);Badge=$(if($newMajor){'Neue Hauptversion'}else{'Update'});BadgeKind=$(if($newMajor){'orange'}else{'green'});Value=[string]$_.Id;Checked=(-not $newMajor)}
+                        $unknown=([string]$_.Version -match $script:WingetUnknownVersion)
+                        $newMajor=(-not $unknown -and (& $major $_.Version) -ge 0 -and (& $major $_.Available) -gt (& $major $_.Version))
+                        $badge=if($unknown){'Version unbekannt'}elseif($newMajor){'Neue Hauptversion'}else{'Update'}
+                        @{Title=[string]$_.Name;Sub=('{0}  ·  {1} → {2}' -f $_.Id,$(if($unknown){'?'}else{$_.Version}),$_.Available);Badge=$badge;BadgeKind=$(if($badge -eq 'Update'){'green'}else{'orange'});Value=[string]$_.Id;Checked=($badge -eq 'Update')}
                     })
                 }
             }
@@ -7741,6 +8155,7 @@ function Show-Manager {
     $script:MenuFontFamily='Georgia'
     if(-not ([Drawing.Text.InstalledFontCollection]::new().Families | Where-Object {$_.Name -eq 'Georgia'})){$script:MenuFontFamily='Segoe UI'}
 
+    $extraToolCount=0; try{$extraToolCount=@(Get-ExtraTools).Count}catch{}
     $script:TaskCatalog = @(
         [pscustomobject]@{Id='routine_maintenance';Label='Routine-Wartung';Description='Analysen und Pflege in einem Durchgang: alle Fragen vorab, danach laufen die Aufgaben ohne Rückfrage nacheinander; am Ende ein gemeinsames Ergebnis mit den nächsten Schritten.'},
         [pscustomobject]@{Id='system_diagnosis';Label='Windows-Systemdiagnose';Description='Liest Systemdaten, Ereignisse, Updates und SMART-Werte (CrystalDiskInfo) und führt DISM/SFC/CHKDSK im Prüfmodus aus.'},
@@ -7770,7 +8185,8 @@ function Show-Manager {
         [pscustomobject]@{Id='tool_emsisoft';Label='Emsisoft Emergency Kit';Description='Startet den Scanner aus dem mitgelieferten Emsisoft Emergency Kit.'},
         [pscustomobject]@{Id='tool_heavyload';Label='HeavyLoad';Description='Startet HeavyLoad aus dem mitgelieferten Tools-Ordner.'},
         [pscustomobject]@{Id='tool_crystaldiskinfo';Label='CrystalDiskInfo';Description='Zeigt SMART- und Zustandsdaten der erkannten Laufwerke mit CrystalDiskInfo.'},
-        [pscustomobject]@{Id='cpu_stress';Label='Hardwaretest (CPU/RAM)';Description='CPU: y-cruncher bzw. Prime95 prüfen, ob der Prozessor unter Last falsch rechnet (z. B. Intel 13./14. Gen). RAM: Windows-Speicherdiagnose beim Neustart. Ergebnis kommt in den Bericht.'}
+        [pscustomobject]@{Id='cpu_stress';Label='Hardwaretest (CPU/RAM)';Description='CPU: y-cruncher bzw. Prime95 prüfen, ob der Prozessor unter Last falsch rechnet (z. B. Intel 13./14. Gen). RAM: Windows-Speicherdiagnose beim Neustart. Ergebnis kommt in den Bericht.'},
+        [pscustomobject]@{Id='extra_tools';Label=$(if($extraToolCount){"Weitere Tools ($extraToolCount) …"}else{'Weitere Tools …'});Description='Programme, die zusätzlich in den Tools-Ordner gelegt wurden (eine exe oder ein Ordner je Programm). Das Kit erkennt sie beim Start selbst.'}
     )
 
     $form = [Windows.Forms.Form]::new()
@@ -7815,20 +8231,22 @@ function Show-Manager {
         [pscustomobject]@{Left=416;Top=40;Width=414;Ids=@('system_diagnosis','startup_analysis','driver_check','performance_summary','cleanup','optimize_volumes','network_check')},
         [pscustomobject]@{Left=416;Top=372;Width=414;Ids=@('backup_data','restore_data','data_transfer','wlan_profiles')},
         [pscustomobject]@{Left=850;Top=40;Width=400;Ids=@('repair_windows','repair_update','driver_install','program_updates','remove_update','pause_updates','safemode_exit')},
-        [pscustomobject]@{Left=850;Top=372;Width=400;Ids=@('bitlocker_disable','account_settings','tool_adwcleaner','tool_hwmonitor','tool_emsisoft','tool_heavyload','cpu_stress','tool_crystaldiskinfo')}
+        # Room: Höhe der Karte im Hintergrundbild; passen nicht alle Einträge mit 33 px, rücken sie enger zusammen (Kit 2.05).
+        [pscustomobject]@{Left=850;Top=372;Width=400;Room=357;Ids=@('bitlocker_disable','account_settings','tool_adwcleaner','tool_hwmonitor','tool_emsisoft','tool_heavyload','cpu_stress','tool_crystaldiskinfo','extra_tools')}
     )
     # Farbpunkt: grün = bereinigen/optimieren, orange = ändert das System, blau = nur prüfen bzw. Programm starten.
     $greenIds=@('cleanup','optimize_volumes')
     $orangeIds=@('network_check','repair_windows','repair_update','driver_install','program_updates','remove_update','pause_updates','safemode_exit','bitlocker_disable','account_settings')
     foreach($group in $menuGroups){
         $menuY=$group.Top+69
+        $menuStep=33; if($group.PSObject.Properties['Room']){$menuStep=[int][Math]::Min(33,[Math]::Floor(($group.Room-69)/[Math]::Max(1,$group.Ids.Count)))}
         foreach($id in $group.Ids){
             $task=$script:TaskCatalog | Where-Object {$_.Id -eq $id} | Select-Object -First 1
             if(-not $task){continue}
             $kind=if($greenIds -contains $id){'green'}elseif($orangeIds -contains $id){'orange'}else{'blue'}
             $script:MenuItemState[$id]=@{Kind=$kind;Hover=$false;Selected=$false}
-            $link=[Windows.Forms.Label]::new(); $link.Text=''; $link.Tag=$task; $link.Location=[Drawing.Point]::new($group.Left+15,$menuY); $link.Size=[Drawing.Size]::new($group.Width-30,31)
-            $link.BackColor=[Drawing.Color]::Transparent; $link.Cursor=[Windows.Forms.Cursors]::Hand; $link.Font=[Drawing.Font]::new('Segoe UI Semibold',11)
+            $link=[Windows.Forms.Label]::new(); $link.Text=''; $link.Tag=$task; $link.Location=[Drawing.Point]::new($group.Left+15,$menuY); $link.Size=[Drawing.Size]::new($group.Width-30,$menuStep-2)
+            $link.BackColor=[Drawing.Color]::Transparent; $link.Cursor=[Windows.Forms.Cursors]::Hand; $link.Font=[Drawing.Font]::new('Segoe UI Semibold',$(if($menuStep -ge 31){11}else{10.5}))
             Set-ControlDoubleBuffered $link
             $link.Add_Paint({param($sender,$e) Invoke-MenuItemPaint -Control $sender -Graphics $e.Graphics})
             $link.Add_MouseEnter({$script:MenuItemState[$this.Tag.Id].Hover=$true;$this.Invalidate()})
@@ -7837,13 +8255,13 @@ function Show-Manager {
             $link.Add_Click({
                 $task=$this.Tag
                 # Während eine Aufgabe läuft, sind nur externe Tools und die Kontoeinstellungen startbar.
-                if($script:CurrentWorker -and -not $script:CurrentWorker.HasExited -and $task.Id -notlike 'tool_*' -and $task.Id -notin 'data_transfer','cpu_stress'){& $script:ShowBusyMessage; return}
+                if($script:CurrentWorker -and -not $script:CurrentWorker.HasExited -and $task.Id -notlike 'tool_*' -and $task.Id -notin 'data_transfer','cpu_stress','extra_tools'){& $script:ShowBusyMessage; return}
                 $script:SourceDrivePath=''
                 $script:OperationBox.SelectedItem=$task.Label
                 & $script:RunSelectedTask
             })
             $form.Controls.Add($link); $script:TaskLinks[$id]=$link
-            $menuY += 33
+            $menuY += $menuStep
         }
     }
     $script:OperationBox.SelectedIndex=-1
@@ -7917,7 +8335,7 @@ function Show-Manager {
             if($answer -eq [Windows.Forms.DialogResult]::Cancel){return}
             if($answer -eq [Windows.Forms.DialogResult]::Yes){Save-SessionReport -Owner $form}
         }
-        Sync-KitTaskRecords; Save-KitSessionState -Closed; $script:SessionTasks.Clear(); $script:ReportSavedCount=0; $script:SessionStartedAt=Get-Date; $script:Baseline=Get-KitStateSnapshot; $script:StepManual=@{}; $script:LastDriverUpdatesFile=$null
+        if(-not (Remove-KitEmptyVisit)){Sync-KitTaskRecords; Save-KitSessionState -Closed}; $script:SessionTasks.Clear(); $script:ReportSavedCount=0; $script:SessionStartedAt=Get-Date; $script:Baseline=Get-KitStateSnapshot; $script:StepManual=@{}; $script:LastDriverUpdatesFile=$null
         Select-KitCustomerVisit; Save-KitSessionState; & $script:UpdateCustomerLink; Update-StepsButton; if($script:StepsForm -and -not $script:StepsForm.IsDisposed){& $script:StepsRefresh}
     })
     # Beim Start: nicht regulär beendete (z. B. von AdwCleaner geschlossene) oder noch nicht berichtete Sitzung fortsetzen.
@@ -8016,6 +8434,11 @@ function Show-Manager {
             return
         }
         if($selected.Id -eq 'cpu_stress'){Show-CpuStressDialog -Owner $form; return}
+        if($selected.Id -eq 'extra_tools'){
+            $started=Show-ExtraToolsDialog -Owner $form
+            if($started){[void](Register-SessionTask -Task ('Weitere Tools: {0}' -f $started.Name) -Status 'Programm gestartet; Abschlussstatus wird vom Tool selbst angezeigt.' -LogPath '' -ExitCode $null)}
+            return
+        }
         if($selected.Id -like 'tool_*'){
             if(-not $script:ToolPaths[$selected.Id]){[Windows.Forms.MessageBox]::Show($form,("{0} ist für diese Windows-Variante ({1}) nicht verfügbar." -f $selected.Label,$script:OsArchitecture),'Tool nicht verfügbar','OK','Information')|Out-Null;return}
             $tool=Join-Path $PSScriptRoot $script:ToolPaths[$selected.Id]
@@ -8044,7 +8467,7 @@ function Show-Manager {
     })
     $form.Add_FormClosed({
         if($script:AutoSaveTimer){$script:AutoSaveTimer.Stop()}
-        Sync-KitTaskRecords; Save-KitSessionState -Closed
+        if(-not (Remove-KitEmptyVisit)){Sync-KitTaskRecords; Save-KitSessionState -Closed}
         if($script:UiImages){foreach($image in $script:UiImages){$image.Dispose()};$script:UiImages.Clear()}
         if($script:AppIcon){$script:AppIcon.Dispose();$script:AppIcon=$null}
     })

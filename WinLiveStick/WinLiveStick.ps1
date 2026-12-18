@@ -13,7 +13,7 @@ $script:ProgressLogPath=$ProgressLogPath
 $script:QuestionDir=$QuestionDir
 $script:GuiPid=$GuiPid
 $script:QuestionCounter=0
-$script:ToolkitVersion='1.13 Beta'
+$script:ToolkitVersion='1.15 Beta'
 $script:SelectedWimRevision=''
 $script:RobocopyFailures=$null
 # Sitzungsdaten fuer den Abschlussbericht: im RAM (X:), gelten fuer den ganzen PE-Start (auch nach Neustart des Toolkits).
@@ -762,14 +762,15 @@ function Confirm-ToolkitIntegrity {
 # ---- Treiber mit bekannten Startproblemen (Stick + Kit identisch)
 # PxHlpa64.sys bis 3.1.16 (Sonic/Roxio/Corel-Brennsoftware, ältere Adobe Photoshop Elements): Windows 11 24H2 bis 26H2 startet
 # mit aktivierter virtualisierungsbasierter Sicherheit (VBS) nach den Updates ab 28.10.2026 nicht mehr (Startlogo hängt,
-# Neustartschleife, automatische Reparatur). Von Microsoft am 02.12.2026 bestätigt. Abhilfe: Treiber umbenennen,
+# Neustartschleife, automatische Reparatur). Von Microsoft am 02.12.2026 bestätigt, mit KB5135566 (08.12.2026) behoben, Recovery-Update
+# KB5143112 (26H1: KB5143091) – Techniker-News 14.12.2026. Abhilfe ohne Update: Treiber umbenennen,
 # danach die Software aktualisieren (ab 3.1.17) oder deinstallieren.
 $script:KnownProblemDrivers = @(
     [pscustomobject]@{
         File         = 'PxHlpa64.sys'
         FixedVersion = [version]'3.1.17'
         Software     = 'ältere Brennsoftware (Sonic, Roxio, Corel) bzw. ältere Adobe Photoshop Elements'
-        Problem      = 'Windows 11 (24H2 bis 26H2) startet mit aktivierter virtualisierungsbasierter Sicherheit (VBS) nach den Updates ab 28.10.2026 nicht mehr (Startlogo, Neustartschleife, automatische Reparatur) – von Microsoft am 02.12.2026 bestätigt'
+        Problem      = 'Windows 11 (24H2 bis 26H2) startet mit aktivierter virtualisierungsbasierter Sicherheit (VBS) nach den Updates ab 28.10.2026 nicht mehr (Startlogo, Neustartschleife, automatische Reparatur) – von Microsoft am 02.12.2026 bestätigt, mit dem Windows-Update vom 08.12.2026 (KB5135566) behoben; Notfall-Wiederherstellung über Quick Machine Recovery (KB5143112)'
     }
 )
 
@@ -797,10 +798,43 @@ function Get-KnownProblemDrivers {
     return $result
 }
 
+# ---- Supportende der Windows-11-Versionen (Stick + Kit identisch). Quelle: Microsoft Lifecycle/Release Health (Stand 14.12.2026,
+# Techniker-News). Home/Pro/Pro Education/Pro for Workstations 24 Monate, Enterprise/Education/IoT Enterprise 36 Monate; LTSC hat
+# eigene Fristen (nicht geprüft). Windows 10 bewertet das Kit gesondert (Windows-11-Tauglichkeit). Neue Versionen hier nachtragen.
+$script:WindowsServicingEnd = @(
+    [pscustomobject]@{ Version = '21H2'; Build = 22000; Consumer = [datetime]'2023-10-10'; Enterprise = [datetime]'2024-10-08' }
+    [pscustomobject]@{ Version = '22H2'; Build = 22621; Consumer = [datetime]'2024-10-08'; Enterprise = [datetime]'2025-10-14' }
+    [pscustomobject]@{ Version = '23H2'; Build = 22631; Consumer = [datetime]'2025-11-11'; Enterprise = [datetime]'2026-11-10' }
+    [pscustomobject]@{ Version = '24H2'; Build = 26100; Consumer = [datetime]'2026-10-13'; Enterprise = [datetime]'2027-10-12' }
+)
+
+function Get-WindowsServicingAdvice {
+    # $null = Version unbekannt bzw. nicht in der Tabelle (Windows 10, LTSC, neuere Version). Sonst Version, Gruppe, Ende, Expired und
+    # Text = Empfehlung ('Windows-Version ohne Sicherheitsupdates: …' bzw. 'Windows-Version: Supportende …' ab 60 Tagen vorher, sonst '').
+    param([string]$Edition, [string]$Build, [string]$DisplayVersion, [datetime]$Today = (Get-Date))
+    $b = 0; [void][int]::TryParse(([string]$Build).Split('.')[0], [ref]$b)
+    if ($b -lt 22000 -or $Edition -match '(?i)EnterpriseS|Server') { return $null }
+    $entry = $null
+    if ($DisplayVersion) { $entry = @($script:WindowsServicingEnd | Where-Object { $_.Version -eq $DisplayVersion.Trim().ToUpperInvariant() }) | Select-Object -First 1 }
+    if (-not $entry) { $entry = @($script:WindowsServicingEnd | Where-Object { $_.Build -eq $b }) | Select-Object -First 1 }
+    if (-not $entry) { return $null }
+    $enterprise = ($Edition -match '(?i)^(Enterprise|Education|IoTEnterprise)')
+    $end = if ($enterprise) { $entry.Enterprise } else { $entry.Consumer }
+    $group = if ($enterprise) { 'Enterprise/Education' } else { 'Home/Pro' }
+    $how = if ($entry.Version -eq '24H2') { 'von 24H2 aus nur kleines Aktivierungspaket mit einem Neustart' } else { 'Windows-11-Installationsassistent bzw. aktuelle ISO, Dateien und Apps behalten' }
+    $expired = ($Today.Date -gt $end)
+    $text = ''
+    if ($expired) { $text = ("Windows-Version ohne Sicherheitsupdates: Windows 11 {0} ({1}) wird seit {2:dd.MM.yyyy} nicht mehr unterstützt – Funktionsupdate auf Version 25H2 oder neuer installieren (Einstellungen > Windows Update; {3})." -f $entry.Version, $group, $end, $how) }
+    elseif ($end -le $Today.Date.AddDays(60)) { $text = ("Windows-Version: Supportende am {0:dd.MM.yyyy} für Windows 11 {1} ({2}) – Funktionsupdate auf Version 25H2 oder neuer einplanen ({3})." -f $end, $entry.Version, $group, $how) }
+    return [pscustomobject]@{ Version = $entry.Version; Group = $group; End = $end; Expired = $expired; Text = $text }
+}
+
 function ConvertTo-CustomerFinding {
     # Eindeutiger Befund in verständlichen Worten (für Kunden ohne Technikwissen) zu einer Empfehlung der Analyse, sonst ''.
     param($Rec)
     $t=[string]$Rec.Title;$r=[string]$Rec.Reason
+    if($t -match 'Windows-Umstieg'){if($r -match '^(Windows [^ ]+(?: \d\.\d)?) erhält seit (\S+)'){return ('Auf dem PC läuft {0}. Es erhält seit {1} keine Sicherheitsupdates mehr – für Internet, E-Mail und Online-Banking ist das ein Risiko. Das ist nicht die Ursache des Startproblems.' -f $Matches[1],$Matches[2])};return ''}
+    if($t -match 'Windows-Funktionsupdate'){if($r -match 'nicht mehr unterstützt'){return 'Die installierte Windows-11-Version erhält keine Sicherheitsupdates mehr. Das ist nicht die Ursache des Startproblems.'};return ''}
     if($t -match 'Secure-Boot-Zertifikate'){return 'Die Sicherheitszertifikate für den Windows-Start (Secure Boot) sind veraltet. Das verhindert den Start nicht, neue Sicherheitsupdates für den Startvorgang kommen so aber nicht an.'}
     if($t -match 'geschädigte CPU'){return 'Die Abstürze passen zu einem bekannten, vom Hersteller bestätigten Schaden dieser Intel-Prozessorserie. Ob der Prozessor bereits geschädigt ist, klärt ein Belastungstest.'}
     if($t -match 'Intel-Prozessor 13'){return 'Der Prozessor gehört zu einer Intel-Serie mit bekanntem, vom Hersteller bestätigtem Stabilitätsfehler. Ein BIOS-Update schützt ihn vor Schäden.'}
@@ -838,6 +872,8 @@ function ConvertTo-CustomerRepair {
     $t=[string]$Rec.Title
     if($t -match '^Alternative|^Kein Startproblem'){return ''}
     if($t -match 'Secure-Boot-Zertifikate'){return 'Aktualisieren der Secure-Boot-Zertifikate (Windows-Update bzw. BIOS-Update)'}
+    if($t -match 'Windows-Umstieg'){return 'Umstieg auf ein aktuelles Windows planen (Windows 11 setzt meist neuere Hardware voraus); bis dahin Daten regelmäßig sichern'}
+    if($t -match 'Windows-Funktionsupdate'){return 'Installation des aktuellen Windows-Funktionsupdates, sobald Windows wieder startet'}
     if($t -match 'geschädigte CPU'){return 'BIOS-Update und Belastungstest des Prozessors; bei Bestätigung Austausch über die Herstellergarantie'}
     if($t -match 'Intel-Prozessor 13'){return 'BIOS-Update mit dem Stabilitätsupdate von Intel für den Prozessor'}
     if($t -match 'bekanntes Startproblem'){return 'Deaktivieren des veralteten Treibers; das zugehörige Programm aktualisieren oder deinstallieren'}
@@ -858,7 +894,7 @@ function Get-TaskSteps {
         'RemoveUpdate'  {return @('Vorher „Kundendaten sichern“.','WinLiveStick: „Kumulatives Update entfernen“ – Sicherungspunkt wird angelegt, offene Update-Vorgänge werden geprüft.','Vorgeschlagenes Paket mit der Install Time abgleichen, ENTFERNEN eingeben.','PC normal von der Festplatte starten, nicht ausschalten.','Startet Windows: System-Service-Kit „Windows Update pausieren“, dann „Windows reparieren“.')}
         'BootRepair'    {return @('WinLiveStick: „Bootreparatur (Startdateien)“ – Sicherungspunkt wird angelegt.','Angezeigte Systempartition und Modus (UEFI/BIOS) prüfen und bestätigen.','PC normal starten und prüfen.')}
         'OfflineRepair' {return @('Vorher „Kundendaten sichern“.','WinLiveStick: „Offline-Windows reparieren“ – Sicherungspunkt; bietet ggf. das Zurücknehmen offener Update-Vorgänge an (danach neu starten).','CHKDSK nur bei gutem SMART-Zustand.','DISM und SFC laufen lassen (30–60 Minuten, nicht abbrechen).','Bootdateien nur neu erstellen, wenn Windows weiterhin nicht startet.','PC normal starten; startet Windows: System-Service-Kit „Windows reparieren“ (DISM online).')}
-        'DisableDriver' {return @('WinLiveStick: „Problemtreiber deaktivieren“ (Karte Reparatur) – den angebotenen Treiber wählen; er wird umbenannt (Endung .WinLiveStick-aus), dieselbe Aufgabe macht das auch rückgängig.','PC normal neu starten – Windows sollte wieder starten (der fehlende Treiber wird nur im Ereignisprotokoll vermerkt).','Im laufenden Windows das zugehörige Programm deinstallieren oder aktualisieren (bei PxHlpa64.sys: Roxio/Sonic/Corel-Brennsoftware bzw. alte Photoshop Elements, Treiber ab 3.1.17).','Danach System-Service-Kit „Treiber prüfen“ bzw. „Programme aktualisieren“.')}
+        'DisableDriver' {return @('WinLiveStick: „Problemtreiber deaktivieren“ (Karte Reparatur) – den angebotenen Treiber wählen; er wird umbenannt (Endung .WinLiveStick-aus), dieselbe Aufgabe macht das auch rückgängig.','PC normal neu starten – Windows sollte wieder starten (der fehlende Treiber wird nur im Ereignisprotokoll vermerkt).','Im laufenden Windows das zugehörige Programm deinstallieren oder aktualisieren (bei PxHlpa64.sys: Roxio/Sonic/Corel-Brennsoftware bzw. alte Photoshop Elements, Treiber ab 3.1.17) und Windows Update vollständig ausführen (ab KB5135566 vom 08.12.2026 behoben).','Danach System-Service-Kit „Treiber prüfen“ bzw. „Programme aktualisieren“.')}
         'RestorePoint'  {return @('WinLiveStick: „Sicherungspunkt zurückspielen“ (Karte Wiederherstellung), passenden Punkt wählen, ZURUECKSPIELEN eingeben.','PC normal starten und prüfen.')}
         'SystemRestore' {return @('Vorher „Kundendaten sichern“.','WinLiveStick: „Systemwiederherstellung (Windows)“ (Karte Wiederherstellung) – Sicherungspunkt wird angelegt, die Windows-Systemwiederherstellung startet offline.','„Anderen Wiederherstellungspunkt auswählen“, Punkt VOR dem letzten erfolgreichen Start wählen (Datum steht im Fenster), optional „Nach betroffenen Programmen suchen“.','„Fertig stellen“ und abwarten (15–30 Minuten), nicht abbrechen; Ergebnis im Toolkit bestätigen.','PC normal starten; startet Windows: System-Service-Kit „Windows Update pausieren“, dann „Windows reparieren“.','Scheitert sie: älteren Punkt wählen, über WinRE des Kunden-PCs versuchen oder Virenschutz im abgesicherten Modus deinstallieren.')}
     }
@@ -872,9 +908,11 @@ function Get-ManualSteps {
     if($Title -match '^Kein Startproblem'){return @('PC normal von der Festplatte starten und prüfen.','Startet Windows: System-Service-Kit „Systemdiagnose“ bzw. „Routine-Wartung“.','Startet Windows doch nicht: WinLiveStick „Offline-Windows reparieren“ bzw. „Bootreparatur“.')}
     if($Title -match '^(Abo-Software|Zusatzsoftware)'){return @('Mit dem Kunden klären, was davon gewollt ist. Abo-Programme: Abbuchungen (Konto/Kreditkarte) prüfen – Deinstallieren kündigt das Abo NICHT, Kündigung im Kundenkonto des Anbieters.','Nicht Gewolltes entfernen: Virenschutz mit dem Herstellertool (MCPR für McAfee, Norton Remove and Reinstall, Avast Clear/AVG Clear, ESET Uninstaller, kavremover, G DATA AV-Cleaner, Bitdefender Uninstall Tool), sonst Einstellungen > Apps; danach Neustart.','Sobald Windows läuft: AdwCleaner ausführen (Reste von Werbeprogrammen, Browser-Einstellungen, geplante Aufgaben); Browser-Erweiterungen und Startseite/Suchmaschine prüfen.','Windows-Sicherheit öffnen: Viren- & Bedrohungsschutz, Echtzeit- und Manipulationsschutz aktiv.','Bloatware/Testversionen (Werbe-Apps, Herstellerbeigaben): im laufenden Windows unter Einstellungen > Apps entfernen bzw. mit dem System-Service-Kit prüfen; Treiber-/Support-Werkzeuge des Herstellers (Vantage, HP Support Assistant, MyASUS, SupportAssist) behalten.')}
     if($Title -match 'Secure-Boot-Zertifikate'){return @('Erst das Startproblem lösen; danach im laufenden Windows Windows Update vollständig ausführen und zweimal neu starten (Microsoft verteilt die Zertifikate schrittweise).','Kontrolle mit dem System-Service-Kit: „Windows-Systemdiagnose“ (Zeile Secure Boot) bzw. Registry SecureBoot\Servicing\UEFICA2023Status = Updated.','Von Hand anstoßen laut Microsoft-Anleitung (Wert dort prüfen): AvailableUpdates = 0x5944 unter HKLM\SYSTEM\CurrentControlSet\Control\SecureBoot, Aufgabe \Microsoft\Windows\PI\Secure-Boot-Update starten, zweimal neu starten. BitLocker-Wiederherstellungsschlüssel bereithalten.','Lehnt die Firmware das Update ab: BIOS des Herstellers aktualisieren.')}
+    if($Title -match 'Windows-Umstieg'){return @('Erst das Startproblem lösen und Daten sichern („Kundendaten sichern“).','Mit dem Kunden klären: neuer PC oder Neuinstallation von Windows 11 auf diesem Gerät (Prozessor/TPM 2.0/UEFI prüfen; nicht unterstützte Hardware nur mit Einschränkungen).','Lizenz klären (Windows 7/8 berechtigt nicht zu Windows 11), Programme und Zugangsdaten vorher erfassen.','Bis zum Umstieg: kein Online-Banking auf dem Gerät, Browser mit eigener Update-Versorgung nutzen, Daten regelmäßig sichern.')}
+    if($Title -match 'Windows-Funktionsupdate'){return @('Erst das Startproblem lösen.','Im laufenden Windows: Einstellungen > Windows Update – Funktionsupdate auf die aktuelle Version (25H2 oder neuer) installieren; von 24H2 aus genügt ein kleines Aktivierungspaket mit einem Neustart.','Wird nichts angeboten bzw. älter als 24H2: vorher Daten sichern, dann Windows-11-Installationsassistent bzw. aktuelle ISO (setup.exe, „Dateien und Apps behalten“).','Kontrolle: System-Service-Kit „Systemdiagnose“ – Zeile „Windows-Version … Sicherheitsupdates bis …“.')}
     if($Title -match 'geschädigte CPU'){return @('Gerät/Mainboard ermitteln (Berichtskopf), BIOS mit Intel-Mikrocode 0x12F (oder neuer) einspielen, danach „Intel Default Settings“, XMP testweise aus.','Arbeitsspeicher ausschließen: MemTest86 (mindestens 1 Durchlauf).','Startet Windows: Belastungstest mit Fehlererkennung 30–60 min (y-cruncher, zusätzlich Prime95 Small FFTs; HeavyLoad genügt nicht). Startet es nicht: zuerst Windows reparieren bzw. die CPU in einem Testsystem prüfen.','Rechenfehler, neue WHEA-Ereignisse oder weitere Abstürze -> CPU geschädigt: Garantie über Händler bzw. Intel (um 2 Jahre verlängert; Kaufbeleg und CPU-Seriennummer bereithalten).')}
     if($Title -match 'Intel-Prozessor 13'){return @('Mainboard/Gerät ermitteln (Berichtskopf), aktuelles BIOS beim Hersteller laden – in den Versionshinweisen nach Intel-Mikrocode 0x12F (bzw. 0x3A) suchen.','BIOS aktualisieren (Netzteil/Akku angeschlossen, nicht unterbrechen), danach im BIOS „Intel Default Settings“ bzw. das Standardprofil wählen, nicht übertakten.','Kontrolle in Windows: System-Service-Kit „Windows-Systemdiagnose“ zeigt den Mikrocode.','Bleiben Abstürze/WHEA-Fehler danach bestehen: CPU kann bereits geschädigt sein -> Garantie über Händler/Intel (um 2 Jahre verlängert).')}
-    if($Title -match 'bekanntes Startproblem'){return @('WinLiveStick: „Problemtreiber deaktivieren“ (Karte Reparatur) – benennt den Treiber um (rückgängig machbar über dieselbe Aufgabe). Von Hand: ren <Windows-Laufwerk>:\Windows\System32\drivers\PxHlpa64.sys PxHlpa64.sys.old (BitLocker: vorher entsperren).','PC normal neu starten – Windows sollte wieder starten (der fehlende Treiber wird nur im Ereignisprotokoll vermerkt).','Im laufenden Windows das zugehörige Programm (Roxio/Sonic/Corel-Brennsoftware, alte Photoshop Elements) deinstallieren oder auf eine Version mit PxHlpa64.sys ab 3.1.17 aktualisieren.','Danach System-Service-Kit „Startprobleme analysieren“ bzw. „Treiber prüfen“: kein Treiber unter 3.1.17 mehr vorhanden.')}
+    if($Title -match 'bekanntes Startproblem'){return @('WinLiveStick: „Problemtreiber deaktivieren“ (Karte Reparatur) – benennt den Treiber um (rückgängig machbar über dieselbe Aufgabe). Von Hand: ren <Windows-Laufwerk>:\Windows\System32\drivers\PxHlpa64.sys PxHlpa64.sys.old (BitLocker: vorher entsperren).','PC normal neu starten – Windows sollte wieder starten (der fehlende Treiber wird nur im Ereignisprotokoll vermerkt).','Im laufenden Windows das zugehörige Programm (Roxio/Sonic/Corel-Brennsoftware, alte Photoshop Elements) deinstallieren oder auf eine Version mit PxHlpa64.sys ab 3.1.17 aktualisieren und Windows Update vollständig ausführen (ab KB5135566 vom 08.12.2026 hat Microsoft den Fehler behoben).','Danach System-Service-Kit „Startprobleme analysieren“ bzw. „Treiber prüfen“: kein Treiber unter 3.1.17 mehr vorhanden.')}
     if($Title -match 'BIOS'){return @('BIOS/UEFI öffnen: SATA-/NVMe-Modus (AHCI/RAID/Intel VMD) prüfen – wurde er geändert oder ein BIOS-Update eingespielt?','Datenträger im BIOS sichtbar? Sonst Kabel/Steckplatz bzw. Datenträger prüfen.','Danach „Bootreparatur“ bzw. „Offline-Windows reparieren“.')}
     if($Title -match 'als Absturzursache'){return @('Treiberdatei und Zuordnung im Befund ablesen (Details: BlueScreenView im Programmordner).','Windows abgesichert starten (WinRE > Problembehandlung > Starteinstellungen > 4).','Grafik: DDU; Virenschutz: Entfernungstool des Herstellers; sonst Geräte-Manager > Treiber zurücksetzen bzw. Gerät inkl. Treiber deinstallieren.','Normal starten; danach System-Service-Kit „Treiber prüfen“.')}
     if($Title -match 'Kürzlich installierte Treiber'){return @('Windows abgesichert starten.','Geräte-Manager: betroffenes Gerät > Treiber > „Vorheriger Treiber“ bzw. Gerät inkl. Treiber deinstallieren.','Alternativ „Systemwiederherstellung (Windows)“ auf einen Punkt vor der Installation.','Normal starten; danach System-Service-Kit „Treiber prüfen“.')}
@@ -967,7 +1005,7 @@ function Get-ReportHardwareInfo {
                 $loaded=$true
                 $current=[int](Get-ItemProperty -LiteralPath "HKLM:\$hive\Select" -ErrorAction Stop).Current;$cs='ControlSet{0:D3}' -f $current
                 try{$info.Computer=[string](Get-ItemProperty -LiteralPath "HKLM:\$hive\$cs\Control\ComputerName\ComputerName" -ErrorAction Stop).ComputerName}catch{}
-                $gpus=@(Get-ChildItem -LiteralPath "HKLM:\$hive\$cs\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}" -ErrorAction SilentlyContinue | Where-Object {$_.PSChildName -match '^\d{4}$'} | ForEach-Object {[string](Get-ItemProperty -LiteralPath $_.PSPath -ErrorAction SilentlyContinue).DriverDesc} | Where-Object {$_ -and $_ -notmatch '(?i)Basic Display|Standard-VGA|Remote Display|Mirage|Parsec|Virtual Display|Indirect Display|Virtual Monitor|TeamViewer|AnyDesk|RustDesk|Splashtop|Chrome Remote'} | Select-Object -Unique)
+                $gpus=@(Get-ChildItem -LiteralPath "HKLM:\$hive\$cs\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}" -ErrorAction SilentlyContinue | Where-Object {$_.PSChildName -match '^\d{4}$'} | ForEach-Object {$dd=(Get-ItemProperty -LiteralPath $_.PSPath -ErrorAction SilentlyContinue).DriverDesc;if($dd -is [byte[]]){$dd=[Text.Encoding]::Unicode.GetString($dd)};([string]$dd).Trim([char]0).Trim()} | Where-Object {$_ -and $_ -notmatch '(?i)Basic Display|Standard-VGA|Remote Display|Mirage|Parsec|Virtual Display|Indirect Display|Virtual Monitor|TeamViewer|AnyDesk|RustDesk|Splashtop|Chrome Remote'} | Select-Object -Unique)
                 if($gpus.Count){$info.Graphics=$gpus -join "`n"}
             }
         }catch{}
@@ -1102,7 +1140,7 @@ function Get-FinalReportPath {
 }
 
 function Get-FinalMainCause {
-    # Hauptursache (bekannter Problemtreiber, z. B. PxHlpa64.sys) und ihr aktueller Stand für die Kundenberichte (ein).
+    # Hauptursache (bekannter Problemtreiber, z. B. PxHlpa64.sys) und ihr aktueller Stand für die Kundenberichte.
     # Records: Datensätze in zeitlicher Reihenfolge (Source Stick/Kit, Details Name/Value, Tech-Zeilen). Rückgabe $null oder File/Cause/State/Fixed.
     param([object[]]$Records)
     $known = @($script:KnownProblemDrivers | ForEach-Object { [string]$_.File })
@@ -1153,7 +1191,7 @@ function New-FinalReportHtml {    # Nur der Kundenteil: alle Sitzungen chronolog
     $lastKit = @($all | Where-Object { $_.Source -eq 'Kit' } | ForEach-Object { $_.Start } | Sort-Object) | Select-Object -Last 1
     # Startet Windows inzwischen wieder (spätere Arbeiten im laufenden Windows), gelten Startbefunde/-empfehlungen als Vergangenheit.
     $runsLater = { param($r) ($r.Source -eq 'Stick' -and $lastKit -and $lastKit -gt $r.Start) }
-    # Überholte Ergebnisse (ein): Lief dieselbe Kit-Prüfung später erneut (abgeschlossen), gelten nur deren Befunde und
+    # Überholte Ergebnisse : Lief dieselbe Kit-Prüfung später erneut (abgeschlossen), gelten nur deren Befunde und
     # Empfehlungen; Sätze über Erledigtes (wurde/behoben/repariert/entfernt/abgeschaltet) bleiben. Zusatzsoftware: Stand der letzten Prüfung,
     # zwischenzeitlich entfernte Programme als Befund.
     $swTitles = @('Windows-Systemdiagnose', 'Leistungsanalyse', 'Fehleranalyse (Startproblem)')
@@ -1200,7 +1238,7 @@ function New-FinalReportHtml {    # Nur der Kundenteil: alle Sitzungen chronolog
                 # Windows lief danach wieder: "PC normal starten" ist erledigt.
                 if ($w -match '^PC normal starten' -and $w -notmatch 'Programm') { continue }
                 if ($w -match '^PC normal starten; danach das zugehörige Programm') {
-                    # Spätere Kit-Prüfung findet den Problemtreiber gar nicht mehr (Datei gelöscht, nicht nur umbenannt) -> erledigt (ein).
+                    # Spätere Kit-Prüfung findet den Problemtreiber gar nicht mehr (Datei gelöscht, nicht nur umbenannt) -> erledigt.
                     $drvCheck = @($all | Where-Object { $_.Source -eq 'Kit' -and $_.Start -gt $r.Start -and @($_.Tech | Where-Object { [string]$_ -match '^Bekannte Problemtreiber .*keine gefunden' }).Count }) | Select-Object -Last 1
                     if ($drvCheck -and -not @($drvCheck.Tech | Where-Object { [string]$_ -match '^Problemtreiber \S+: abgeschaltet' }).Count) { continue }
                     $w = if (@($all | ForEach-Object { $_.Details } | Where-Object { [string]$_.Name -eq 'Treiber deaktiviert' -and [string]$_.Value -match '(?i)PxHlpa64' }).Count) { 'Ältere Brennsoftware (z. B. Roxio, Sonic, Corel) bzw. Photoshop Elements aktualisieren oder deinstallieren, falls nicht benötigt. Der abgeschaltete Treiber wird für Windows nicht gebraucht.' } else { 'Das Programm, zu dem der abgeschaltete Treiber gehört, aktualisieren oder deinstallieren.' }
@@ -1248,7 +1286,7 @@ function New-FinalReportHtml {    # Nur der Kundenteil: alle Sitzungen chronolog
         foreach ($r in @($s.Records)) {
             $cls = 'ok'; $text = 'Erfolgreich abgeschlossen'
             switch ([string]$r.Status) { 'Hinweis' { $cls = 'warn'; $text = 'Abgeschlossen mit Hinweis' } 'Abgebrochen' { $cls = 'warn'; $text = 'Abgebrochen – keine Änderungen' } 'Fehler' { $cls = 'err'; $text = 'Nicht erfolgreich' } 'Erfolgreich' {} default { $text = [string]$r.Status } }
-            # Sicherung, die vor dem Kopieren endete (Abbruch, ungültige Eingabe, kein Ziel): keine Fehlermeldung für den Kunden (ein).
+            # Sicherung, die vor dem Kopieren endete (Abbruch, ungültige Eingabe, kein Ziel): keine Fehlermeldung für den Kunden.
             if ([string]$r.TaskId -match '^(Backup|backup_data)$' -and [string]$r.Status -in 'Fehler', 'Abgebrochen' -and -not @($r.Tech | Where-Object { $_ }).Count -and -not @($r.Details | Where-Object { $_ }).Count) { $cls = 'neutral'; $text = 'Keine Sicherung angelegt' }
             [void]$b.AppendLine(('<tr><td>{0} <span class="zeit">({1:HH:mm} Uhr)</span></td><td class="{2}">{3}</td></tr>' -f (& $h $r.Title), $r.Start, $cls, (& $h $text)))
         }
@@ -1346,7 +1384,7 @@ function New-SessionReport {
     $plainList=New-Object 'System.Collections.Generic.List[string]'
     # Fast gleiche Sätze nur einmal (z. B. aus Analyse und Reparatur): Satzanfang vergleichen.
     $addPlain={param($t) if(-not $t){return};$k=$t.TrimEnd('.');if(@($plainList | Where-Object {$_.StartsWith($k) -or $t.StartsWith($_.TrimEnd('.'))}).Count){return};[void]$plainList.Add($t)}
-    # Startbefund nur einmal: "lief zuletzt am … ohne Neustart" (genauer) schlägt "startet seit dem letzten erfolgreichen Start" (ein beide Sätze standen untereinander).
+    # Startbefund nur einmal: "lief zuletzt am … ohne Neustart" (genauer) schlägt "startet seit dem letzten erfolgreichen Start" (beide Sätze standen untereinander).
     $lastRunText=$null
     foreach($r in $records){foreach($d in @($r.Details)){if($d -and [string]$d.Name -eq 'Befund beim Start' -and [string]$d.Value -match 'lief Windows ohne Neustart bis (\d{2}\.\d{2}\.\d{4})'){$lastRunText='Windows lief zuletzt am {0} und startet seitdem nicht mehr normal.' -f $Matches[1]}}}
     if($lastRunText){& $addPlain $lastRunText}
@@ -1589,6 +1627,11 @@ function Get-WindowsFamily {
     if([int]::TryParse($Build,[ref]$number)){
         if($number -ge 22000){return 'Windows 11'}
         if($number -ge 10240 -and $number -le 19045){return 'Windows 10'}
+        # Ältere Windows-Versionen (Windows 7 Pro, Build 7601)
+        if($number -eq 9600){return 'Windows 8.1'}
+        if($number -eq 9200){return 'Windows 8'}
+        if($number -ge 7600 -and $number -le 7601){return 'Windows 7'}
+        if($number -ge 6000 -and $number -le 6003){return 'Windows Vista'}
     }
     return 'Windows (Version nicht sicher erkannt)'
 }
@@ -1762,7 +1805,7 @@ function Get-ProfileCloudFolders {
 
 function Get-ProfileExtraItems {
     # Vom Nutzer angelegte Ordner und lose Dateien direkt im Benutzerverzeichnis. Nie: versteckt/System, Name beginnt mit "."
-    # (.cache,.codex …), Junctions/Verknuepfungen, Windows-Ordner, Cloud-Ordner, bereits gesicherte verschobene Ordner.
+    # (.cache,.claude,.codex …), Junctions/Verknuepfungen, Windows-Ordner, Cloud-Ordner, bereits gesicherte verschobene Ordner.
     param([string]$ProfilePath,[string[]]$SkipPaths=@())
     $folders=@();$files=@();$ignored=@()
     foreach($entry in @(Get-ChildItem -LiteralPath $ProfilePath -Force -ErrorAction SilentlyContinue)){
@@ -2035,7 +2078,7 @@ function Invoke-CustomerBackup {
     $target=Read-DriveLetter 'Wohin soll gesichert werden? Nur Laufwerke außer dem Kunden-Windows (externe Platte oder Stick).' $targetRoots -Nav 'Ziel'
     $customer=Read-TaskInput -Prompt 'Kundenname / Auftragsnummer fuer den Sicherungsordner' -Title 'Sicherung benennen' -Default $script:ReportCustomer
     if($null -eq $customer){throw 'Sicherung abgebrochen.'}
-    # Nur in Ordnernamen verbotene Zeichen ersetzen (ein 'ein Kundengerät, Piere' wurde wegen des Kommas abgelehnt)
+    # Nur in Ordnernamen verbotene Zeichen ersetzen ('Nachname, Vorname' wurde wegen des Kommas abgelehnt)
     $customer=(($customer -replace '[\\/:*?"<>|\x00-\x1f]','_').Trim()).TrimEnd('.',' ')
     if(-not $customer -or $customer -match '^[._ ]+$'){throw 'Bitte einen Kundennamen bzw. eine Auftragsnummer eingeben.'}
     if(-not (Get-CurrentVisit)){$script:ReportCustomer=$customer}
@@ -3251,7 +3294,7 @@ function Invoke-SystemRestore {
 }
 
 # ===================== Problemtreiber deaktivieren (umbenennen) / wieder aktivieren =====================
-# ein PxHlpa64.sys musste per Eingabeaufforderung umbenannt werden -> eigene Aufgabe.
+# PxHlpa64.sys musste per Eingabeaufforderung umbenannt werden -> eigene Aufgabe.
 $script:DisabledDriverSuffix='.WinLiveStick-aus'
 
 function Rename-OfflineDriverFile {
@@ -3315,7 +3358,7 @@ function Invoke-DriverDisable {
             Rename-OfflineDriverFile -Path $c.Path -NewName $target -LogPath $log
             Add-ToolkitLog $log ("TREIBER DEAKTIVIERT: {0} -> {1}" -f $c.Path,$target)
             Add-ReportDetail 'Treiber deaktiviert' ("{0}{1}" -f $c.File,$(if($c.Version){' (Version '+$c.Version+')'}else{''}))
-            # Kundensätze (ein Befund fehlte auf Seite 1, "das zugehörige Programm" war unklar).
+            # Kundensätze (Befund fehlte auf Seite 1, "das zugehörige Programm" war unklar).
             if($c.File -ieq 'PxHlpa64.sys'){
                 $plain='Ein veralteter Treiber einer älteren Brenn- bzw. Bildbearbeitungssoftware hat den Start von Windows verhindert (von Microsoft bestätigter Fehler). Der Treiber wurde abgeschaltet.'
                 $rec='Ältere Brennsoftware (z. B. Roxio, Sonic, Corel) bzw. Photoshop Elements aktualisieren oder deinstallieren, falls nicht benötigt. Der abgeschaltete Treiber wird für Windows nicht gebraucht.'
@@ -3654,7 +3697,7 @@ function Invoke-StartupDiagnosis {
         }
         elseif($srt -and $srt.LastBootDate -and $lastActivity -and $lastActivity -gt $srt.LastBootDate.AddHours(2)){
             # PC lief nach dem letzten erfolgreichen Start ohne Neustart weiter, die Startreparatur kam erst danach
-            # (ein Start 01.12., lief bis 08.12. 23:30 – Kundenbericht sagte fälschlich "startet seit 01.12. nicht").
+            # (Start 01.12., lief bis 08.12. 23:30 – Kundenbericht sagte fälschlich "startet seit 01.12. nicht").
             $srtOrig | Add-Member -NotePropertyName LastRun -NotePropertyValue $lastActivity -Force
             & $fact ("Windows lief nach dem letzten erfolgreichen Start ohne Neustart bis {0:dd.MM.yyyy HH:mm}; die Startprobleme beginnen danach." -f $lastActivity)
         }
@@ -3712,6 +3755,20 @@ function Invoke-StartupDiagnosis {
             $sbAdv=Get-SecureBootCertAdvice $sbi
             if($sbAdv){Add-ReportDetail 'Secure Boot' ('Zertifikate 2023 fehlen ({0})' -f $(if($sbi.Db2023 -eq $false){'db'}else{'KEK'}));Add-DiagnosisRecommendation $rec 7 '' 'Secure-Boot-Zertifikate 2023 nachrüsten (im laufenden Windows)' ($sbAdv+' Das ist NICHT die Ursache eines Startproblems. Startet Windows aber nach einem BIOS-Reset/-Update mit einer Secure-Boot-Meldung nicht mehr: im BIOS die Werkschlüssel laden bzw. Secure Boot testweise ausschalten.')}
         }catch{Add-ToolkitLog $log "WARNUNG: Secure-Boot-Prüfung fehlgeschlagen: $($_.Exception.Message)"}
+
+        # ---- Supportende der Windows-Version (Techniker-News 14.12.2026: 24H2 Home/Pro seit 13.10.2026 ohne Sicherheitsupdates)
+        try{if($target){$wsa=Get-WindowsServicingAdvice -Edition $target.Edition -Build $target.Build -DisplayVersion $target.Version
+            if($wsa){& $fact ("Windows-Version {0} ({1}): Sicherheitsupdates bis {2:dd.MM.yyyy}{3}" -f $wsa.Version,$wsa.Group,$wsa.End,$(if($wsa.Expired){' – ABGELAUFEN'}else{''}))
+                if($wsa.Text){Add-ReportDetail 'Windows-Support' $(if($wsa.Expired){'Hinweis: Version {0} seit {1:dd.MM.yyyy} ohne Sicherheitsupdates' -f $wsa.Version,$wsa.End}else{'Version {0}: Supportende am {1:dd.MM.yyyy}' -f $wsa.Version,$wsa.End})
+                    Add-DiagnosisRecommendation $rec 7 '' 'Windows-Funktionsupdate installieren (im laufenden Windows)' ($wsa.Text+' Das ist NICHT die Ursache eines Startproblems.')}}
+            # Ältere Windows-Versionen ohne Sicherheitsupdates (Windows 7). Windows 10: Ende 14.10.2025, ESU für Privatkunden bis 13.10.2026.
+            $oldEnd=switch($target.Family){'Windows Vista'{[datetime]'2017-04-11'}'Windows 7'{[datetime]'2020-01-14'}'Windows 8'{[datetime]'2016-01-12'}'Windows 8.1'{[datetime]'2023-01-10'}'Windows 10'{[datetime]'2026-10-13'}default{$null}}
+            if($oldEnd -and $target.Edition -notmatch '(?i)EnterpriseS|Server' -and (Get-Date).Date -gt $oldEnd){
+                & $fact ("{0}: ohne Sicherheitsupdates seit {1:dd.MM.yyyy}" -f $target.Family,$oldEnd)
+                Add-ReportDetail 'Windows-Support' ('Hinweis: {0} seit {1:dd.MM.yyyy} ohne Sicherheitsupdates' -f $target.Family,$oldEnd)
+                Add-DiagnosisRecommendation $rec 7 '' 'Windows-Umstieg planen (Windows ohne Sicherheitsupdates)' ('{0} erhält seit {1:dd.MM.yyyy} keine Sicherheitsupdates mehr. Umstieg auf Windows 11 (bzw. neuen PC) mit dem Kunden klären. Das ist NICHT die Ursache eines Startproblems.' -f $target.Family,$oldEnd)}}
+
+        }catch{Add-ToolkitLog $log "WARNUNG: Supportende der Windows-Version nicht prüfbar: $($_.Exception.Message)"}
         try{$pk=Get-FirmwareProductKey
             if($pk.Present){& $fact ("Windows-Schlüssel des Herstellers im BIOS: {0} – eine Neuinstallation derselben Edition (Home/Pro) aktiviert sich automatisch" -f $pk.Masked);Add-ReportDetail 'Windows-Lizenz' ("Herstellerschlüssel im BIOS ({0})" -f $pk.Masked)}
             elseif($pk.Readable){& $fact 'Windows-Schlüssel des Herstellers im BIOS: keiner (Lizenz per Aufkleber, Kauf oder digitale Lizenz – vor einer Neuinstallation klären)';Add-ReportDetail 'Windows-Lizenz' 'kein Herstellerschlüssel im BIOS – vor einer Neuinstallation Lizenz klären'}
@@ -4136,13 +4193,22 @@ function Invoke-OfflineRepair {    $windows=@(Get-WindowsDriveCandidates);if(-no
         # Quelle offline nur als eingebundenes WIM: 'WIM:datei:index' wird offline nicht unterstützt (0x800f082e).
         $dism=Get-WindowsExe 'dism.exe'
         $dismCode=$null;$dismStatus=$null;$dismCorruptCount=0;$imageUsed=$false;$sourceArgs=@();$sourceNote='ohne Windows-Abbild, nur lokaler Komponentenspeicher'
-        Write-Host "`nPrüfe den Komponentenspeicher des Kunden-Windows (DISM ScanHealth, ca. 5–20 Minuten) …" -ForegroundColor Cyan
-        $scanCode=Invoke-NativeLogged $dism @('/English',("/Image:{0}" -f $root),("/ScratchDir:{0}" -f $scratch),'/Cleanup-Image','/ScanHealth',("/LogPath:{0}" -f $dismLog)) 'DISM Offline ScanHealth' $log
-        $storeState=Get-DismScanState -LogPath $log -ExitCode $scanCode
-        $stateText=switch($storeState){'Healthy'{'intakt'}'Repairable'{'beschädigt (mit passender Quelle reparierbar)'}'NotRepairable'{'beschädigt (laut DISM nicht reparierbar)'}default{"nicht eindeutig prüfbar (Code $scanCode)"}}
-        Add-ToolkitLog $log "Komponentenspeicher (ScanHealth): $stateText"
-        Add-ReportDetail 'Komponentenspeicher (DISM ScanHealth)' $(if($storeState -eq 'Healthy'){'Intakt'}else{'Hinweis: '+$stateText})
-        if($storeState -eq 'Healthy'){
+        # Windows 7/Vista (Build < 9200): /Cleanup-Image gibt es dort nicht (DISM Fehler 50/87,) -> DISM entfällt, SFC prüft.
+        $buildNo=0;[void][int]::TryParse([string]$target.Build,[ref]$buildNo)
+        if($buildNo -gt 0 -and $buildNo -lt 9200){
+            $storeState='Legacy';$dismCode=0;$dismStatus=('Entfällt ({0}: DISM-Komponentenreparatur erst ab Windows 8, SFC prüft die Systemdateien)' -f $target.Family)
+            Add-ToolkitLog $log ("DISM ScanHealth/RestoreHealth übersprungen: {0} (Build {1}) unterstützt /Cleanup-Image nicht; SFC prüft die Systemdateien." -f $target.Family,$buildNo)
+            Add-ReportDetail 'Komponentenspeicher (DISM)' ('Entfällt bei {0} (erst ab Windows 8 möglich)' -f $target.Family)
+        }else{
+            Write-Host "`nPrüfe den Komponentenspeicher des Kunden-Windows (DISM ScanHealth, ca. 5–20 Minuten) …" -ForegroundColor Cyan
+            $scanCode=Invoke-NativeLogged $dism @('/English',("/Image:{0}" -f $root),("/ScratchDir:{0}" -f $scratch),'/Cleanup-Image','/ScanHealth',("/LogPath:{0}" -f $dismLog)) 'DISM Offline ScanHealth' $log
+            $storeState=Get-DismScanState -LogPath $log -ExitCode $scanCode
+            $stateText=switch($storeState){'Healthy'{'intakt'}'Repairable'{'beschädigt (mit passender Quelle reparierbar)'}'NotRepairable'{'beschädigt (laut DISM nicht reparierbar)'}default{"nicht eindeutig prüfbar (Code $scanCode)"}}
+            Add-ToolkitLog $log "Komponentenspeicher (ScanHealth): $stateText"
+            Add-ReportDetail 'Komponentenspeicher (DISM ScanHealth)' $(if($storeState -eq 'Healthy'){'Intakt'}else{'Hinweis: '+$stateText})
+        }
+        if($storeState -eq 'Legacy'){}
+        elseif($storeState -eq 'Healthy'){
             $dismCode=0;$dismStatus='OK (Komponentenspeicher intakt, kein Abbild nötig)'
             Add-ToolkitLog $log 'Komponentenspeicher intakt: RestoreHealth und Windows-Abbild entfallen; SFC nutzt den lokalen Komponentenspeicher.'
         }else{
@@ -4196,7 +4262,7 @@ function Invoke-OfflineRepair {    $windows=@(Get-WindowsDriveCandidates);if(-no
                     if($exportCode -eq 0 -and (Test-Path -LiteralPath $tempWim -PathType Leaf)){$mountFile=$tempWim;$mountIndex=1}else{$exportOk=$false;Add-ToolkitLog $log 'WARNUNG: ESD-Export fehlgeschlagen (Platz auf dem Stick?); DISM nutzt nur den lokalen Komponentenspeicher.'}
                 }
                 if($exportOk){
-                    # DISM bindet nur auf festen Laufwerken ein (ein 0xC1420134 auf der Stick-Datenpartition) ->
+                    # DISM bindet nur auf festen Laufwerken ein (0xC1420134 auf der Stick-Datenpartition) ->
                     # Wechseldatenträger: Einbindeordner auf dem Kunden-Windows-Laufwerk (schreibgeschützt, wird danach entfernt).
                     $mountBase=$usb
                     try{if(([IO.DriveInfo]::new($usb)).DriveType -ne [IO.DriveType]::Fixed){$wd=[IO.DriveInfo]::new($root);if($wd.DriveType -eq [IO.DriveType]::Fixed -and $wd.AvailableFreeSpace -gt 2GB){$mountBase=$wd.RootDirectory.FullName;Add-ToolkitLog $log ("Einbindeordner auf {0} (Stick-Datenpartition ist ein Wechseldatenträger)" -f $mountBase)}}}catch{}
@@ -4262,7 +4328,7 @@ function Invoke-OfflineRepair {    $windows=@(Get-WindowsDriveCandidates);if(-no
             $countText=if($dismCorruptCount){"$dismCorruptCount Datei(en)"}else{'einige Dateien'}
             $dismStatus="HINWEIS: $countText im Komponentenspeicher offline nicht reparierbar (0x800F0915), Systemdateien laut SFC intakt"
             Add-ToolkitLog $log 'DISM 0x800F0915 bei sauberem SFC: als Hinweis gewertet (betrifft nur den Komponentenspeicher, nicht die aktiven Systemdateien).'
-            # Allgemeine Nachreparatur-Empfehlung von oben ersetzen (ein beide standen im Bericht).
+            # Allgemeine Nachreparatur-Empfehlung von oben ersetzen (beide standen im Bericht).
             foreach($old in @($script:ReportDetails.ToArray() | Where-Object {$_.Name -eq 'Empfehlung' -and [string]$_.Value -like 'Komponentenspeicher nachreparieren*'})){[void]$script:ReportDetails.Remove($old)}
             Add-ReportDetail 'Empfehlung' 'Komponentenspeicher am laufenden Windows mit Internetverbindung nachreparieren: Eingabeaufforderung als Administrator, „DISM /Online /Cleanup-Image /RestoreHealth“. Bleibt der Befund, zusätzlich „DISM /Online /Cleanup-Image /StartComponentCleanup“. Der Start und Betrieb von Windows ist davon nicht beeinträchtigt (SFC ohne Befund).'
         }
@@ -4472,6 +4538,9 @@ function Set-FormScale {
     # Skaliert Positionen, Größen und Schriften eines Fensters samt aller Steuerelemente um denselben Faktor.
     param([Parameter(Mandatory=$true)][Windows.Forms.Form]$Form,[double]$Factor=1.0)
     if($Factor -le 0){$Factor=1.0}
+    # Entwurfsgröße merken: Form.Scale kappt die Fenstergröße auf die Bildschirmbreite (MaxWindowTrackSize),
+    # wenn der Entwurf breiter als der Bildschirm ist (z. B. PE mit 1024x768) -> Fenster danach zu schmal.
+    $designClient=$Form.ClientSize
     $Form.AutoScaleMode=[Windows.Forms.AutoScaleMode]::None
     $Form.MinimumSize=[Drawing.Size]::Empty
     $controls=New-Object 'System.Collections.Generic.List[System.Windows.Forms.Control]'
@@ -4484,6 +4553,7 @@ function Set-FormScale {
         $controls[$index].Font=[Drawing.Font]::new($font.FontFamily,[float]([Math]::Max(6.0,$font.SizeInPoints*96.0/72.0*$Factor)),$font.Style,[Drawing.GraphicsUnit]::Pixel)
     }
     $Form.Scale([Drawing.SizeF]::new([float]$Factor,[float]$Factor))
+    $Form.ClientSize=[Drawing.Size]::new([int][Math]::Round($designClient.Width*$Factor),[int][Math]::Round($designClient.Height*$Factor))
 }
 function New-RoundedPath {
     param([Drawing.RectangleF]$Rect,[float]$Radius)

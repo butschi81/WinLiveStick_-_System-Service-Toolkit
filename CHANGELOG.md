@@ -1,5 +1,37 @@
 ﻿# Änderungen
 
+## WinLiveStick 1.15 Beta und System-Service-Kit 2.05 Beta (Dezember 2026)
+
+Die ausführlichen Änderungen stehen in den `Patchnotes.txt` der beiden Programme.
+
+**System-Service-Kit 2.05 Beta**
+- Programme aktualisieren (winget): auch Programme mit unbekannter installierter Version (Kennzeichen „Version unbekannt“,
+  abgewählt). Danach listet das Kit Programme, die winget nicht kennt und die sich nicht selbst aktualisieren, mit Empfehlung.
+- Programme mit Leerzeichen in der winget-Kennung werden erfasst.
+- Neuer Menüpunkt **Weitere Tools**: zusätzlich in den Tools-Ordner gelegte Programme erkennt das Kit selbst
+  (Feinsteuerung über `Start.txt`).
+- Bericht: Ergebnis des CPU-Belastungstests und Akku-Restkapazität erscheinen im Bericht; fehlgeschlagene Treiberpakete der
+  Xbox-App/Gaming Services gelten als harmlos; Kundennamen mit gemischt lateinischen/kyrillischen Buchstaben werden vereinheitlicht.
+- Bericht: Bei russischem Windows enthält der Kundenteil einen QR-Code mit der russischen Fassung (Text steht im Code,
+  kein Internet nötig).
+- Sitzungen ohne erledigte Aufgaben hinterlassen beim Schließen keine leeren Ordner mehr.
+
+**System-Service-Kit 2.04 Beta**
+- Systemdiagnose: Supportende der Windows-11-Version je Edition; abgelaufene Versionen erhalten die Empfehlung
+  „Windows-Version ohne Sicherheitsupdates“ (60 Tage vorher ein Hinweis).
+- Systemdiagnose: fehlgeschlagene kumulative bzw. Sicherheitsupdates der letzten 30 Tage mit Fehlercode und Hinweisen zu
+  bekannten Microsoft-Problemen.
+- PxHlpa64.sys: Hinweis auf das korrigierende Update KB5135566 und das Recovery-Update KB5143112.
+
+**WinLiveStick 1.15 Beta**
+- Hauptmenü bei kleiner Bildschirmauflösung im PE (z. B. 1024×768) nicht mehr rechts abgeschnitten.
+- Windows 7, 8, 8.1 und Vista werden erkannt. Unter Windows 7/Vista entfällt die DISM-Komponentenprüfung (dort nicht
+  möglich) statt eines falschen Befunds im Kundenbericht.
+- Startproblem analysieren: Hinweis „Windows-Umstieg planen“, wenn Windows 7/8/8.1/Vista/10 keine Sicherheitsupdates mehr
+  erhält; Supportende der Windows-11-Versionen je Edition (aus 1.14).
+- Berichtskopf: binär gespeicherte Grafikkarten-Namen werden lesbar angezeigt.
+- PxHlpa64.sys: Hinweis auf das korrigierende Update KB5135566; README-Abschnitt „Stick startet nicht (Secure Boot)“ (aus 1.14).
+
 ## WinLiveStick 1.13 Beta und System-Service-Kit 2.03 Beta (Dezember 2026)
 
 Die ausführlichen Änderungen stehen in den `Patchnotes.txt` der beiden Programme.
