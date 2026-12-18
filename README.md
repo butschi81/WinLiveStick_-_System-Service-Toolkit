@@ -116,6 +116,9 @@ zu aktualisieren: Es gleicht den Toolkit-Ordner automatisch auf angesteckte USB-
 prüft die Kopie per SHA256. Anleitung und Änderungsverlauf: [USB-Sync/](USB-Sync/). Übersicht als Flyer zum Drucken:
 [Flyer USB-Sync.pdf](Flyer%20USB-Sync.pdf).
 
+**Download:** Die fertige `USB-Sync.exe` hängt an jedem [Release](../../releases/latest) unter *Assets* (keine Installation nötig,
+einfach starten).
+
 ![Flyer USB-Sync](docs/flyer/flyer-usb-sync.png)
 
 ## Fehler melden / Mitmachen

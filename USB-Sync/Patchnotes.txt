@@ -1,5 +1,15 @@
 USB-Sync - Patchnotes
 
+V2.02 (14.12.2026)  Ordner-Aufgabe mit neuester Version
+  - "Ordner abgleichen" hat das neue Feld "Ordnername ohne Version (optional)": Dann wird immer der neueste
+    Ordner 'Name V<x>' aus dem Quellordner kopiert, der Zielordner auf dem Stick behält seinen festen Namen
+    (z. B. aktive WinLiveStick-Kopie in Programs\WinLiveStick). Bisher blieb die Quelle auf einer festen Version stehen.
+  Fehlerbehebungen
+  - Ausweichregel "meister freier Platz" nimmt nie eine Partition mit installiertem Windows (z. B. ausgebaute
+    Kundenfestplatte am USB) und nie die PE-Partition – auch nicht bei Sticks mit nur einer Partition. Passt keine,
+    wird der Datenträger für diese Aufgabe ausgelassen.
+
+
 V2.01 (10.12.2026)  Versionsvergleich nach dem eigenen Versionsschema
   Fehlerbehebungen
   - Die Nachkommastelle zählt jetzt wie eine Dezimalzahl: 1.1 -> 1.11 -> 1.12 … 2.09 -> 2.1 (= 2.10) -> 2.11.
