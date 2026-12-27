@@ -59,7 +59,7 @@ Stick mit mehreren Partitionen (z. B. PE + Daten)
   Aufgabe bearbeiten -> "Partition" auf "Nur die Partition, auf der ein
   bestimmter Ordner liegt" stellen und den Erkennungsordner eintragen, z. B.:
     WinLiveStick       -> Programs\WinLiveStick
-    Toolkits (Ablage)  -> TOOLS Sicherung nicht löschen!!!
+    Toolkits (Ablage)  -> TOOLS
   Bei neuen, leeren Sticks für die Ablage "Partition mit dem meisten freien
   Platz nehmen" wählen (die PE-Partition wird dabei nie genommen).
   Jede Partition bekommt dann nur ihre Aufgaben.

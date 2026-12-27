@@ -1,4 +1,4 @@
-﻿System-Service-Kit – Wartung im laufenden Windows (Online-Gegenstück zu WinLiveStick) (Version 2.05 Beta)
+﻿System-Service-Kit – Wartung im laufenden Windows (Online-Gegenstück zu WinLiveStick) (Version 2.10 Beta)
 
 Versionszählung: Ab 08.12.2026 neu mit v1.0 (wie die öffentliche Ausgabe). Angaben wie 'ab 1.22' bzw. 'ab 2.28' in diesem
 Text beziehen sich auf die frühere interne Zählung (System-Service-Kit bis 1.37, WinLiveStick bis 2.28).

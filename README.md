@@ -126,10 +126,6 @@ einfach starten).
 Fehler bitte als *Issue* melden – mit Windows-Version und dem Protokoll der Aufgabe
 (**vorher Kundendaten wie Namen, Computernamen und Pfade entfernen**).
 
-## Unterstützen
-
-Die Werkzeuge sind kostenlos. Wer die Arbeit daran unterstützen möchte: [SPENDEN-LINK EINTRAGEN]
-
 ## Lizenz
 
 MIT – siehe [LICENSE](LICENSE). Fremdprogramme unterliegen den Lizenzen ihrer Hersteller.

@@ -1,5 +1,56 @@
 USB-Sync - Patchnotes
 
+V2.12 (27.12.2026)  Persönliche Angaben entfernt
+  - PC-Namen und persönliche Pfade aus Beschreibungen im Programm und aus den Patchnotes entfernt. Keine Änderung an
+    den Funktionen.
+
+V2.11 (25.12.2026)  PC-Merge ausgeblendet
+  - Das Spiel "PC-Merge" aus "Fertige Programme" wird nie angezeigt und nie auf den Stick kopiert.
+
+V2.1 (21.12.2026)  USB-Sync und PC-Kalkulator ausgeblendet
+  - Die Programme "USB-Sync" und "PC-Kalkulator" aus "Fertige Programme" werden nie mehr angezeigt und nie auf
+    den Stick kopiert (auch nicht unter "Nicht kopieren" nötig).
+
+V2.09 (19.12.2026)  Kleinigkeiten
+  - Hilfetexte und Anleitung nennen als Ablageordner auf dem Stick jetzt "TOOLS" (statt des nicht mehr
+    verwendeten Ordners "TOOLS Sicherung nicht löschen!!!").
+
+V2.08 (19.12.2026)  Fertige Programme als Quelle
+  - Neuer Aufgabentyp "Programmsammlung": Jeder Unterordner eines Ordners ist ein Programm, z. B.
+    HiDrive\Projekte\Fertige Programme (dort legen die build.ps1 jedes neu gebaute Programm automatisch ab).
+    Auf dem Stick landet jedes Programm in <Ablageordner>\<Programm> (Standard: TOOLS). In der Stick-Karte steht
+    jedes Programm als eigene Zeile mit Haken, Version auf dem Stick -> im Ordner und Empfehlung; ein neu gebautes
+    Programm erscheint automatisch.
+  - Version = erste Zeile "V<x>" der Patchnotes.txt im Programmordner; ohne Patchnotes "ohne Nummer" (Vergleich
+    über die Dateien).
+  - Standardmäßig ausgelassen: WinLiveStick (eigene Aufgabe). Geschützt: Protokolle und data (Einstellungen) in
+    jedem Programmordner werden weder kopiert noch auf dem Stick überschrieben.
+
+V2.07 (19.12.2026)  Programm-Auswahl je Stick
+  - In jeder Stick-Karte steht je Partition eine Programmliste wie in der früheren PowerShell-Version:
+    Haken = abgleichen, Version auf dem Stick -> Version im Ordner und eine Empfehlung ("empfohlen · fehlt",
+    "empfohlen · veraltet", "empfohlen · geändert", "aktuell", "Stick neuer"). Vorbelegt sind nur fehlende und
+    veraltete Programme; abgeglichen werden nur die angehakten. Ein Programm, das auf dem Stick neuer ist, lässt
+    sich erst nach Rückfrage anhaken.
+  - Ordner mit festem Namen auf dem Stick (z. B. Programs\WinLiveStick): USB-Sync merkt sich jetzt, welche Version
+    zuletzt kopiert wurde, und zeigt sie an. Bei Sticks, die mit einer älteren USB-Sync-Version abgeglichen wurden,
+    steht "unbekannt" bis zum nächsten Abgleich.
+
+V2.06 (19.12.2026)  Übersichtlichere Anzeige
+  - Linke Karte "Projektstand": je Aufgabe eine kompakte Zeile mit farbigem Punkt, Name und rechts der Version
+    (z. B. V2.06, "aus", "fehlt"), darunter kurz Quelle und Ziel. Einzelheiten (Partition, volle Pfade) beim
+    Darüberfahren mit der Maus; Doppelklick = bearbeiten.
+  - Ein Stick mit mehreren Partitionen erscheint als EIN Stick: ein Haken für den ganzen Stick, darunter je Partition
+    eine Zeile (Laufwerk, Name, Dateisystem, frei) mit ihren Aufgaben. "Dauerhaft speichern"/"Vergessen" gilt für
+    den ganzen Stick. Der Abgleich selbst läuft unverändert je Partition.
+
+V2.05 (19.12.2026)  Gleiche Einstellungen auf mehreren PCs
+  - Pfade im HiDrive-Ordner werden als {HiDrive}\… gespeichert (z. B. {HiDrive}\Projekte\Projekt System-Service-Kit).
+    {HiDrive} ist der HiDrive-Ordner, in dem USB-Sync gerade liegt. Die Einstellungsdatei liegt in HiDrive und gilt damit auf jedem PC ohne Umstellen.
+    Vorhandene Pfade werden beim ersten Start einmalig umgeschrieben; neu gewählte Ordner in HiDrive ebenso.
+  - Lokales Ziel (PC): Gehört der Zielordner zu einem anderen PC (Laufwerk oder Benutzerordner fehlen hier), wird die Aufgabe auf diesem PC übersprungen statt als Fehler gemeldet. Fehlt nur ein
+    Unterordner weiter unten, bleibt es ein Fehler (Schutz vor Tippfehlern).
+
 V2.04 (18.12.2026)  Fehlerbehebung
   - Fenstergröße passt sich dem Bildschirm an: höchstens 70 % der nutzbaren Fläche, mittig. Auf kleinen Bildschirmen
     (z. B. Notebooks mit 1366×768) war das Fenster unten abgeschnitten; der Inhalt lässt sich jetzt rollen.
@@ -16,7 +67,6 @@ V2.02 (14.12.2026)  Ordner-Aufgabe mit neuester Version
   - Ausweichregel "meister freier Platz" nimmt nie eine Partition mit installiertem Windows (z. B. ausgebaute
     Kundenfestplatte am USB) und nie die PE-Partition – auch nicht bei Sticks mit nur einer Partition. Passt keine,
     wird der Datenträger für diese Aufgabe ausgelassen.
-
 
 V2.01 (10.12.2026)  Versionsvergleich nach dem eigenen Versionsschema
   Fehlerbehebungen

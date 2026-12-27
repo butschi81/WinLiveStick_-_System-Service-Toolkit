@@ -13,8 +13,8 @@ $script:ProgressLogPath=$ProgressLogPath
 $script:QuestionDir=$QuestionDir
 $script:GuiPid=$GuiPid
 $script:QuestionCounter=0
-$script:ToolkitVersion='1.15 Beta'
-$script:SelectedWimRevision=''
+$script:ToolkitVersion='1.17 Beta'
+$script:SelectedWimRevision='';$script:SelectedWimLanguages=@();$script:OfflineLanguageCache=$null;$script:DiskCrcErrors=@()
 $script:RobocopyFailures=$null
 # Sitzungsdaten fuer den Abschlussbericht: im RAM (X:), gelten fuer den ganzen PE-Start (auch nach Neustart des Toolkits).
 $script:SessionDir=Join-Path ([IO.Path]::GetTempPath()) 'WinLiveSession'
@@ -212,7 +212,7 @@ function Save-SessionRecord {
         # Technikzeilen: wichtige Zeilen aus dem Aufgabenprotokoll (ohne Zeitstempel), falls die Aufgabe keine eigenen gesammelt hat.
         $tech=@($script:ReportTech.ToArray())
         if(-not $tech.Count -and $script:CurrentTaskLog -and (Test-Path -LiteralPath $script:CurrentTaskLog -PathType Leaf)){
-            $tech=@(Get-SharedLogLines $script:CurrentTaskLog | ForEach-Object {[regex]::Replace([string]$_,'^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\]\s*','')} | Where-Object {$_ -match '(?i)REPARATURSTATUS|WARNUNG|FEHLER|Rueckgabecode|SMART: (Gesamtzustand|CrystalDiskInfo)|Sicherungspunkt angelegt|Paketauswahl|Startreparatur \(SrtTrail\)|Wartungszustand|ExecuteState|Robocopy-Codes|Ersatzkopie|Cloud|Betroffene|BCDBoot|Systempartition|zurückgespielt|Zurückgenommen|BOOTREPARATUR|SYSTEMWIEDERHERSTELLUNG|Systemwiederherstellung beendet|Wiederherstellungspunkte' -and $_ -notmatch 'WIM-Index \d+: Rueckgabecode|WIM-Uebersicht|Offline-(Sprache|Edition)|^\s*(Insgesamt|Verzeich\.|Dateien|Bytes|Zeiten|Geschwindigkeit|Total|Dirs|Files|Times|Speed)\s*[: ]|^\s*(Volume|Datenträger|Disk|Partition) +(\d+|###)|Fehlerfre|Healthy|DISKPART'} | Select-Object -First 40)
+            $tech=@(Get-SharedLogLines $script:CurrentTaskLog | ForEach-Object {[regex]::Replace([string]$_,'^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\]\s*','')} | Where-Object {$_ -match '(?i)REPARATURSTATUS|WARNUNG|FEHLER|Rueckgabecode|SMART: (Gesamtzustand|CrystalDiskInfo)|Sicherungspunkt angelegt|Paketauswahl|Startreparatur \(SrtTrail\)|Wartungszustand|ExecuteState|Robocopy-Codes|Ersatzkopie|Cloud|Betroffene|BCDBoot|Systempartition|zurückgespielt|Zurückgenommen|Registry|Sprachdateien|BOOTREPARATUR|SYSTEMWIEDERHERSTELLUNG|Systemwiederherstellung beendet|Wiederherstellungspunkte' -and $_ -notmatch 'WIM-Index \d+: Rueckgabecode|WIM-Uebersicht|Offline-(Sprache|Edition)|^\s*(Insgesamt|Verzeich\.|Dateien|Bytes|Zeiten|Geschwindigkeit|Total|Dirs|Files|Times|Speed)\s*[: ]|^\s*(Volume|Datenträger|Disk|Partition) +(\d+|###)|Fehlerfre|Healthy|DISKPART'} | Select-Object -First 40)
         }
         $logRel='';$visit=Get-CurrentVisit;if($visit){$logRel=$visit.LogDir}
         $record=[pscustomobject]@{TaskId=$TaskId;Title=$title;Status=$Status;Message=$Message;Start=$Start.ToString('yyyy-MM-dd HH:mm:ss',[Globalization.CultureInfo]::InvariantCulture);End=(Get-Date).ToString('yyyy-MM-dd HH:mm:ss',[Globalization.CultureInfo]::InvariantCulture);Customer=$script:ReportCustomer;Version=$script:ToolkitVersion;Details=@($script:ReportDetails.ToArray());Plain=@($script:ReportPlain.ToArray());Tech=$tech;Plan=@($script:ReportPlan.ToArray());LogDir=$logRel}
@@ -833,6 +833,9 @@ function ConvertTo-CustomerFinding {
     # Eindeutiger Befund in verständlichen Worten (für Kunden ohne Technikwissen) zu einer Empfehlung der Analyse, sonst ''.
     param($Rec)
     $t=[string]$Rec.Title;$r=[string]$Rec.Reason
+    if($t -match 'Registry zerstört'){return 'Eine zentrale Systemdatei von Windows (die Registrierung) ist stark beschädigt. Windows kann deshalb nicht mehr normal starten.'}
+    if($t -match 'Registry' -or $r -match '^Die Windows-Registry'){return ''}
+    if($t -match 'SATA-Kabel'){return 'Zwischen Festplatte und Computer sind Übertragungsfehler aufgetreten. Häufig ist ein Kabel oder eine Steckverbindung die Ursache.'}
     if($t -match 'Windows-Umstieg'){if($r -match '^(Windows [^ ]+(?: \d\.\d)?) erhält seit (\S+)'){return ('Auf dem PC läuft {0}. Es erhält seit {1} keine Sicherheitsupdates mehr – für Internet, E-Mail und Online-Banking ist das ein Risiko. Das ist nicht die Ursache des Startproblems.' -f $Matches[1],$Matches[2])};return ''}
     if($t -match 'Windows-Funktionsupdate'){if($r -match 'nicht mehr unterstützt'){return 'Die installierte Windows-11-Version erhält keine Sicherheitsupdates mehr. Das ist nicht die Ursache des Startproblems.'};return ''}
     if($t -match 'Secure-Boot-Zertifikate'){return 'Die Sicherheitszertifikate für den Windows-Start (Secure Boot) sind veraltet. Das verhindert den Start nicht, neue Sicherheitsupdates für den Startvorgang kommen so aber nicht an.'}
@@ -871,6 +874,8 @@ function ConvertTo-CustomerRepair {
     }
     $t=[string]$Rec.Title
     if($t -match '^Alternative|^Kein Startproblem'){return ''}
+    if($t -match 'Registry zerstört'){return 'Prüfung von Arbeitsspeicher und Kabeln, danach Neuinstallation von Windows, falls sich die Registrierung nicht wiederherstellen lässt'}
+    if($t -match 'SATA-Kabel'){return 'Prüfen bzw. Tauschen des Festplattenkabels'}
     if($t -match 'Secure-Boot-Zertifikate'){return 'Aktualisieren der Secure-Boot-Zertifikate (Windows-Update bzw. BIOS-Update)'}
     if($t -match 'Windows-Umstieg'){return 'Umstieg auf ein aktuelles Windows planen (Windows 11 setzt meist neuere Hardware voraus); bis dahin Daten regelmäßig sichern'}
     if($t -match 'Windows-Funktionsupdate'){return 'Installation des aktuellen Windows-Funktionsupdates, sobald Windows wieder startet'}
@@ -904,6 +909,8 @@ function Get-TaskSteps {
 function Get-ManualSteps {
     # Schritte für Empfehlungen ohne eigene Menüaufgabe.
     param([string]$Title)
+    if($Title -match 'Registry zerstört'){return @('Zuerst „Kundendaten sichern“ (auch weitere Laufwerke, Ziel nicht auf den eingebauten Datenträgern).','Rückkehrwege prüfen: Wiederherstellungspunkte, vollständige SYSTEM-Datei in Windows\System32\config\RegBack, älterer Sicherungspunkt des WinLiveStick. Ein heute angelegter Sicherungspunkt enthält den Schaden bereits.','Arbeitsspeicher testen (MemTest86, mindestens 1 Durchlauf), SATA-Kabel tauschen, SMART prüfen – vor der Neuinstallation.','Lizenz klären, Windows neu installieren, Daten zurückspielen.')}
+    if($Title -match 'SATA-Kabel'){return @('PC ausschalten, SATA-Kabel tauschen (Notebook: Steckverbindung bzw. Flachkabel prüfen), möglichst anderen Anschluss verwenden.','CRC-Wert notieren (CrystalDiskInfo, Zeile C7) und nach einigen Tagen vergleichen: steigt er nicht weiter, ist das Problem behoben.')}
     if($Title -match 'Systemwiederherstellung'){return @('Vorher „Kundendaten sichern“.','Startet Windows abgesichert: Win+R → rstrui → „Anderen Wiederherstellungspunkt auswählen“. Sonst: WinRE → Problembehandlung → Erweiterte Optionen → Systemwiederherstellung.','Punkt VOR dem genannten Datum wählen, optional „Nach betroffenen Programmen suchen“.','„Fertig stellen“, Neustart abwarten (15–30 Minuten), nicht ausschalten.','Scheitert es: Virenschutz (z. B. Bitdefender) im abgesicherten Modus deinstallieren und erneut versuchen.')}
     if($Title -match '^Kein Startproblem'){return @('PC normal von der Festplatte starten und prüfen.','Startet Windows: System-Service-Kit „Systemdiagnose“ bzw. „Routine-Wartung“.','Startet Windows doch nicht: WinLiveStick „Offline-Windows reparieren“ bzw. „Bootreparatur“.')}
     if($Title -match '^(Abo-Software|Zusatzsoftware)'){return @('Mit dem Kunden klären, was davon gewollt ist. Abo-Programme: Abbuchungen (Konto/Kreditkarte) prüfen – Deinstallieren kündigt das Abo NICHT, Kündigung im Kundenkonto des Anbieters.','Nicht Gewolltes entfernen: Virenschutz mit dem Herstellertool (MCPR für McAfee, Norton Remove and Reinstall, Avast Clear/AVG Clear, ESET Uninstaller, kavremover, G DATA AV-Cleaner, Bitdefender Uninstall Tool), sonst Einstellungen > Apps; danach Neustart.','Sobald Windows läuft: AdwCleaner ausführen (Reste von Werbeprogrammen, Browser-Einstellungen, geplante Aufgaben); Browser-Erweiterungen und Startseite/Suchmaschine prüfen.','Windows-Sicherheit öffnen: Viren- & Bedrohungsschutz, Echtzeit- und Manipulationsschutz aktiv.','Bloatware/Testversionen (Werbe-Apps, Herstellerbeigaben): im laufenden Windows unter Einstellungen > Apps entfernen bzw. mit dem System-Service-Kit prüfen; Treiber-/Support-Werkzeuge des Herstellers (Vantage, HP Support Assistant, MyASUS, SupportAssist) behalten.')}
@@ -1419,7 +1426,7 @@ function New-SessionReport {
         $cls='ok';$text='Erfolgreich abgeschlossen'
         if($r.Status -eq 'Abgebrochen'){$cls='warn';$text='Abgebrochen – keine Änderungen'}elseif($r.Status -eq 'Fehler'){$cls='err';$text='Nicht erfolgreich'}
         if([string]$r.TaskId -eq 'Backup' -and [string]$r.Status -in 'Fehler','Abgebrochen' -and -not @($r.Tech|Where-Object{$_}).Count -and -not @($r.Details|Where-Object{$_}).Count){$cls='neutral';$text='Keine Sicherung angelegt'}
-        elseif(@($r.Details | Where-Object {$_ -and [string]$_.Value -cmatch '^Hinweis'}).Count){$cls='warn';$text='Abgeschlossen mit Hinweis'}
+        elseif([string]$r.Status -notin 'Fehler','Abgebrochen' -and @($r.Details | Where-Object {$_ -and [string]$_.Value -cmatch '^Hinweis'}).Count){$cls='warn';$text='Abgeschlossen mit Hinweis'}
         $title=if($r.TaskId -eq 'Diagnose'){'Fehleranalyse (Startproblem)'}else{[string]$r.Title}
         [void]$sb.Append(("<tr><td>{0} <span class=`"zeit`">({1:dd.MM. HH:mm} Uhr)</span></td><td class=`"{2}`">{3}</td></tr>" -f (& $h $title),(ConvertTo-ReportDate $r.Start),$cls,$text))
         foreach($d in @($r.Details)){if($d -and $d.Name -eq 'Empfehlung'){$w=ConvertTo-CustomerWarning ([string]$d.Value);if($w -and -not $warnings.Contains($w)){[void]$warnings.Add($w)}}}
@@ -2418,22 +2425,261 @@ function Invoke-PendingActionsCheck {
     return 'Zurueckgenommen'
 }
 
+# ===================== Registry-Dateien und Sprache des Offline-Windows (1.17) =====================
+# Anlass 22.12.2026: SYSTEM-Registry zerstört (Services, Session Manager, SafeBoot nicht mehr erreichbar), CHKDSK sauber,
+# DISM/SFC/BCDBoot wirkungslos – die Analyse zeigte "kein eindeutiger Befund". Die Dateien werden direkt gelesen (nur lesend, ohne
+# reg load): "reg load" repariert beschädigte Hives stillschweigend und verändert dabei die Kundendatei.
+function Initialize-WinLiveHive {
+    if('WinLiveHive' -as [type]){return}
+    Add-Type -TypeDefinition @'
+using System; using System.Collections.Generic; using System.IO; using System.Text;
+public sealed class WinLiveHive : IDisposable {
+    FileStream fs; uint root; public bool Valid; public bool Dirty; public string Error="";
+    public WinLiveHive(string path){
+        fs=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete,65536);
+        if(fs.Length<8192){Error="Datei leer oder zu klein";return;}
+        byte[] h=At(0,48);
+        if(Encoding.ASCII.GetString(h,0,4)!="regf"){Error="keine gültige Registry-Datei";return;}
+        Dirty=BitConverter.ToUInt32(h,4)!=BitConverter.ToUInt32(h,8); root=BitConverter.ToUInt32(h,36);
+        try{Valid=Sig(root)=="nk";}catch(InvalidDataException){}
+        if(!Valid)Error="Hauptschlüssel nicht lesbar";
+    }
+    public void Dispose(){if(fs!=null){fs.Dispose();fs=null;}}
+    byte[] At(long pos,int n){
+        if(n<0||pos<0||pos+n>fs.Length)throw new InvalidDataException("Zeiger außerhalb der Datei");
+        byte[] b=new byte[n];fs.Seek(pos,SeekOrigin.Begin);int r=0;while(r<n){int k=fs.Read(b,r,n-r);if(k<=0)throw new InvalidDataException("Dateiende");r+=k;}return b;
+    }
+    byte[] Cell(uint off,int n){return At(4096L+off+4,n);}
+    string Sig(uint off){return Encoding.ASCII.GetString(Cell(off,2));}
+    string KeyName(uint off,byte[] k){int n=BitConverter.ToUInt16(k,72);byte[] s=At(4096L+off+4+76,n);return (BitConverter.ToUInt16(k,2)&0x20)!=0?Encoding.GetEncoding(28591).GetString(s):Encoding.Unicode.GetString(s);}
+    byte[] Key(uint off){byte[] k=Cell(off,76);if(k[0]!='n'||k[1]!='k')throw new InvalidDataException("Schlüssel beschädigt");return k;}
+    void Kids(uint list,List<uint> res,int depth){
+        if(depth>4)throw new InvalidDataException("Schlüsselliste beschädigt");
+        byte[] h=Cell(list,4);string s=Encoding.ASCII.GetString(h,0,2);int n=BitConverter.ToUInt16(h,2);
+        int w=(s=="lf"||s=="lh")?8:(s=="li"||s=="ri")?4:0;if(w==0)throw new InvalidDataException("Schlüsselliste beschädigt");
+        byte[] d=At(4096L+list+8,n*w);
+        for(int i=0;i<n;i++){uint o=BitConverter.ToUInt32(d,i*w);if(s=="ri")Kids(o,res,depth+1);else res.Add(o);}
+    }
+    List<uint> Children(uint off){var r=new List<uint>();byte[] k=Key(off);if(BitConverter.ToUInt32(k,20)>0)Kids(BitConverter.ToUInt32(k,28),r,0);return r;}
+    bool Find(string path,out uint off){
+        off=root;
+        foreach(string part in path.Split(new[]{'\\'},StringSplitOptions.RemoveEmptyEntries)){
+            bool hit=false;foreach(uint c in Children(off)){if(string.Equals(KeyName(c,Key(c)),part,StringComparison.OrdinalIgnoreCase)){off=c;hit=true;break;}}
+            if(!hit)return false;
+        }
+        return true;
+    }
+    public bool Exists(string path){try{uint o;return Find(path,out o);}catch(InvalidDataException){return false;}}
+    // Namen der Unterschlüssel; null = Schlüssel fehlt oder Liste beschädigt
+    public string[] SubKeys(string path){
+        try{uint o;if(!Find(path,out o))return null;var r=new List<string>();foreach(uint c in Children(o)){try{r.Add(KeyName(c,Key(c)));}catch(InvalidDataException){}}return r.ToArray();}catch(InvalidDataException){return null;}
+    }
+    // REG_SZ/EXPAND/MULTI als Text, REG_DWORD als Zahl; null = nicht vorhanden
+    public object Value(string path,string name){
+        try{
+            uint o;if(!Find(path,out o))return null;byte[] k=Key(o);int n=(int)BitConverter.ToUInt32(k,36);if(n<=0||n>65535)return null;
+            byte[] l=Cell(BitConverter.ToUInt32(k,40),n*4);
+            for(int i=0;i<n;i++){
+                uint v=BitConverter.ToUInt32(l,i*4);byte[] h=Cell(v,20);if(h[0]!='v'||h[1]!='k')continue;
+                int nl=BitConverter.ToUInt16(h,2);byte[] nb=At(4096L+v+24,nl);string vn=(BitConverter.ToUInt16(h,16)&1)!=0?Encoding.GetEncoding(28591).GetString(nb):Encoding.Unicode.GetString(nb);
+                if(!string.Equals(vn,name,StringComparison.OrdinalIgnoreCase))continue;
+                uint len=BitConverter.ToUInt32(h,4);uint type=BitConverter.ToUInt32(h,12);byte[] d;
+                if((len&0x80000000)!=0){d=new byte[4];Array.Copy(h,8,d,0,4);len&=0x7fffffff;}else{if(len>16344)return null;d=Cell(BitConverter.ToUInt32(h,8),(int)len);}
+                if(type==4)return (int)BitConverter.ToUInt32(d,0);
+                if(type==1||type==2||type==7)return Encoding.Unicode.GetString(d,0,(int)Math.Min(len,(uint)d.Length)).TrimEnd('\0').Replace('\0',';');
+                return null;
+            }
+        }catch(InvalidDataException){}
+        return null;
+    }
+}
+'@
+}
+
+function Get-HiveProblems {
+    # Fehlende Kernbereiche einer Registry-Datei. Rückgabe: Texte (leer = vollständig); $script:HiveDirty = nicht sauber geschlossen.
+    param([string]$Path,[ValidateSet('SYSTEM','SOFTWARE')][string]$Kind)
+    $script:HiveDirty=$false;$problems=@();$hive=$null
+    Initialize-WinLiveHive
+    if(-not [IO.File]::Exists($Path)){return @("$Kind`: Datei fehlt")}
+    try{
+        $hive=New-Object WinLiveHive $Path;$script:HiveDirty=$hive.Dirty
+        if(-not $hive.Valid){return @("$Kind`: $($hive.Error)")}
+        if($Kind -eq 'SYSTEM'){
+            $current=$hive.Value('Select','Current')
+            if($null -eq $current){return @('SYSTEM: Auswahl des Steuersatzes (Select\Current) fehlt')}
+            $cs='ControlSet{0:D3}' -f [int]$current
+            if(-not $hive.Exists($cs)){return @("SYSTEM: aktiver Steuersatz $cs fehlt")}
+            $services=$hive.SubKeys("$cs\Services");$control=$hive.SubKeys("$cs\Control")
+            if($null -eq $services){$problems+='SYSTEM: Dienste und Treiber (Services) fehlen'}elseif($services.Count -lt 100){$problems+="SYSTEM: nur $($services.Count) Dienste/Treiber (Services) vorhanden"}
+            elseif(-not @($services | Where-Object {$_ -eq 'disk'}).Count){$problems+='SYSTEM: Festplattentreiber (Services\disk) fehlt'}
+            if($null -eq $control){$problems+='SYSTEM: Systemeinstellungen (Control) fehlen'}else{
+                foreach($need in 'Session Manager','SafeBoot','Class'){if($control -notcontains $need){$problems+="SYSTEM: Control\$need fehlt"}}
+            }
+        }else{
+            foreach($need in 'Classes','Microsoft\Windows\CurrentVersion','Microsoft\Windows NT\CurrentVersion'){if(-not $hive.Exists($need)){$problems+="SOFTWARE: $need fehlt"}}
+        }
+    }finally{if($hive){$hive.Dispose()}}
+    return $problems
+}
+
+function Test-OfflineRegistry {
+    # Prüft SYSTEM und SOFTWARE des Offline-Windows auf Vollständigkeit (nur lesend). Rückgabe: Damaged, Problems, RegBack, RegBackUsable.
+    param([string]$WindowsRoot,[string]$LogPath)
+    $config=Join-Path $WindowsRoot 'Windows\System32\config';$all=@()
+    foreach($kind in 'SYSTEM','SOFTWARE'){
+        $path=Join-Path $config $kind;$found=@()
+        try{
+            $found=@(Get-HiveProblems -Path $path -Kind $kind)
+            if($found.Count -and $script:HiveDirty){
+                # Nicht sauber geschlossen: Änderungen stehen evtl. noch in.LOG1/.LOG2. An einer KOPIE einspielen lassen und erneut prüfen.
+                Add-ToolkitLog $LogPath "Registry $kind nicht sauber geschlossen: Prüfung an einer Kopie mit eingespieltem Änderungsprotokoll."
+                $tmp=Join-Path ([IO.Path]::GetTempPath()) ('wl_hive_'+[guid]::NewGuid().ToString('N'));New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+                try{
+                    foreach($s in '','.LOG1','.LOG2'){if([IO.File]::Exists($path+$s)){[IO.File]::Copy($path+$s,(Join-Path $tmp ($kind+$s)));[IO.File]::SetAttributes((Join-Path $tmp ($kind+$s)),'Normal')}}
+                    $name='WinLiveChk_'+[guid]::NewGuid().ToString('N').Substring(0,8);$eap=$ErrorActionPreference;$ErrorActionPreference='Continue'
+                    try{& (Get-WindowsExe 'reg.exe') load "HKLM\$name" (Join-Path $tmp $kind) 2>&1 | Out-Null;$ok=($LASTEXITCODE -eq 0);if($ok){& (Get-WindowsExe 'reg.exe') unload "HKLM\$name" 2>&1 | Out-Null}}finally{$ErrorActionPreference=$eap}
+                    if($ok){$found=@(Get-HiveProblems -Path (Join-Path $tmp $kind) -Kind $kind)}
+                }finally{Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue}
+            }
+        }catch{Add-ToolkitLog $LogPath "WARNUNG: Registry $kind nicht prüfbar: $($_.Exception.Message)";$found=@()}
+        $all+=$found
+    }
+    # RegBack: Windows 10/11 legt dort normalerweise nichts mehr ab (0 Byte); eine vollständige ältere Kopie wäre ein Rettungsweg.
+    $usable=$false;$backText=''
+    if($all.Count){
+        $back=Join-Path $config 'RegBack\SYSTEM'
+        try{
+            if([IO.File]::Exists($back) -and ([IO.FileInfo]$back).Length -gt 1MB -and -not @(Get-HiveProblems -Path $back -Kind SYSTEM).Count){$usable=$true;$backText=('vollständige Kopie der SYSTEM-Registry vom {0:dd.MM.yyyy HH:mm} in config\RegBack' -f ([IO.FileInfo]$back).LastWriteTime)}
+            else{$backText='keine brauchbare Kopie in config\RegBack'}
+        }catch{$backText='config\RegBack nicht prüfbar'}
+    }
+    foreach($p in $all){Add-ToolkitLog $LogPath "WARNUNG: Registry beschädigt – $p"}
+    if(-not $all.Count){Add-ToolkitLog $LogPath 'Registry (SYSTEM, SOFTWARE): Kernbereiche vollständig.'}
+    return [pscustomobject]@{Damaged=($all.Count -gt 0);Problems=$all;RegBack=$backText;RegBackUsable=$usable}
+}
+
+function ConvertTo-LanguageName {
+    # 'nl-nl' -> 'nl-NL'; unbekannt -> ''
+    param([string]$Text)
+    if($Text -notmatch '^(?i)[a-z]{2,3}(-[a-z0-9]{2,8})+$'){return ''}
+    try{return [Globalization.CultureInfo]::GetCultureInfo($Text).Name}catch{return ''}
+}
+
+function Get-OfflineLanguageInfo {
+    # Sprachen des Offline-Windows ohne DISM (beliebige Sprachpakete): Default + Installed. Quellen: SYSTEM (InstallLanguage), sonst Sprachpakete in SOFTWARE.
+    param([string]$WindowsRoot)
+    if($script:OfflineLanguageCache -and $script:OfflineLanguageCache.Root -eq $WindowsRoot){return $script:OfflineLanguageCache}
+    $default='';$installed=@();$config=Join-Path $WindowsRoot 'Windows\System32\config';Initialize-WinLiveHive
+    $hive=$null
+    try{$hive=New-Object WinLiveHive (Join-Path $config 'SYSTEM')
+        if($hive.Valid){$cs='ControlSet{0:D3}' -f [int]$hive.Value('Select','Current');$id=[string]$hive.Value("$cs\Control\Nls\Language",'InstallLanguage')
+            if($id -match '^[0-9A-Fa-f]{4}$'){$default=[Globalization.CultureInfo]::GetCultureInfo([Convert]::ToInt32($id,16)).Name}
+            $installed+=@($hive.SubKeys("$cs\Control\MUI\UILanguages") | ForEach-Object {ConvertTo-LanguageName $_})}
+    }catch{}finally{if($hive){$hive.Dispose();$hive=$null}}
+    try{$hive=New-Object WinLiveHive (Join-Path $config 'SOFTWARE')
+        if($hive.Valid){$base='Microsoft\Windows\CurrentVersion\Component Based Servicing\Packages'
+            foreach($n in @($hive.SubKeys($base) | Where-Object {$_ -match '^Microsoft-Windows-(Client|Server)[^~]*LanguagePack-Package~'})){
+                $lang=ConvertTo-LanguageName ($n.Split('~')[3])
+                if($lang -and $installed -notcontains $lang -and [string]$hive.Value("$base\$n",'CurrentState') -eq '112'){$installed+=$lang}}}
+    }catch{}finally{if($hive){$hive.Dispose()}}
+    $installed=@($installed | Where-Object {$_} | Sort-Object -Unique)
+    $certain=[bool]$default -or @($installed | Where-Object {$_ -ne 'en-US'}).Count -le 1   # mehrere Sprachpakete und SYSTEM nicht lesbar -> Hauptsprache unsicher
+    if(-not $default -and $installed.Count){$default=@(@($installed | Where-Object {$_ -ne 'en-US'})+$installed)[0]}
+    $script:OfflineLanguageCache=[pscustomobject]@{Root=$WindowsRoot;Default=$default;Installed=$installed;Certain=$certain}
+    return $script:OfflineLanguageCache
+}
+
+function Get-BootLocale {
+    # Sprache der Startmeldungen für BCDBoot: Sprache des Kunden-Windows, falls dort Startdateien dafür liegen; sonst Deutsch bzw. Englisch.
+    param([string]$WindowsRoot,[string]$Firmware)
+    $dir=Join-Path $WindowsRoot $(if($Firmware -eq 'UEFI'){'Windows\Boot\EFI'}else{'Windows\Boot\PCAT'})
+    $lang='';try{$lang=(Get-OfflineLanguageInfo -WindowsRoot $WindowsRoot).Default}catch{}
+    foreach($l in $lang,'de-DE','en-US'){if($l -and (Test-Path -LiteralPath (Join-Path $dir $l) -PathType Container)){return $l}}
+    return 'de-DE'
+}
+
+# ---- Beschädigte Systemdateien nach Sprache
+$script:CriticalLanguageFiles='(?i)^(winload|winresume|bootmgr|bootmgfw|memtest|ntoskrnl|hal|ntdll|kernel32|kernelbase|user32|win32k\w*|winlogon|logonui|smss|csrss|services|lsass|authui)\.'
+
+function Get-ComponentLanguage {
+    # Sprache einer WinSxS-Komponente: Kulturfeld im Namen, bei Sprachfunktionen (OCR, Sprachausgabe, Handschrift) aus dem Namen. '' = sprachneutral.
+    param([string]$Component)
+    $m=[regex]::Match($Component,'(?i)_\d+\.\d+\.\d+\.\d+_([a-z]{2,3}(?:-[a-z0-9]{2,8})+)_[0-9a-f]{16}')
+    if(-not $m.Success){$m=[regex]::Match($Component,'(?i)-(?:ocr|speech|texttospeech|handwriting|hwr)(?:-[a-z]+)?-([a-z]{2,3}-[a-z]{2})(?:-|_|\.|$)')}
+    if($m.Success){return (ConvertTo-LanguageName $m.Groups[1].Value)}
+    return ''
+}
+
+function Format-LanguageCounts {
+    # 'nl-NL 9, en-US 1'
+    param([object[]]$Items)
+    return (@($Items | Where-Object {$_ -and $_.Language} | Group-Object Language | Sort-Object @{e='Count';Descending=$true},Name | ForEach-Object {'{0} {1}' -f $_.Name,$_.Count}) -join ', ')
+}
+
+function Test-OnlyLanguageFiles {
+    # Betrifft der Rest nur Sprachdateien, die für den Start unwichtig sind?
+    param([object[]]$Items)
+    $list=@($Items | Where-Object {$_})
+    return ($list.Count -gt 0 -and -not @($list | Where-Object {-not $_.Language -or $_.File -match $script:CriticalLanguageFiles}).Count)
+}
+
+# ---- Windows-Startreparatur (SrtTrail.txt) in jeder Windows-Sprache
+# Wortstämme für "beschädigt" (Ursachentext ist übersetzt): de en nl fr es pt it pl cs sk ru uk tr sv da nb hu ro fi hr
+$script:SrtCorruptPattern='(?i)Startbinär|boot binary|beschädigt|corrupt|beschadigd|corrompu|endommag|dañad|danificad|corromp|danneggiat|uszkodz|poškozen|poškoden|повреж|пошкодж|bozuk|bozul|skadad|skadet|beskadiget|sérült|deteriorat|vioittun|oštećen'
+
+function ConvertTo-SrtDate {
+    # Zeitpunkt (GMT) in beliebiger Schreibweise -> lokale Zeit oder $null. Bei Schrägstrich entscheidet die Windows-Sprache über Tag/Monat.
+    param([string]$Text,[string]$Language)
+    $m=[regex]::Match($Text,'(\d{1,4})\s*([./\-])\s*(\d{1,2})\s*[./\-]\s*(\d{1,4})\D+?(\d{1,2})[:.](\d{2})(?:[:.](\d{2}))?')
+    if(-not $m.Success){return $null}
+    $a=[int]$m.Groups[1].Value;$b=[int]$m.Groups[3].Value;$c=[int]$m.Groups[4].Value;$hour=[int]$m.Groups[5].Value;$sec=0;if($m.Groups[7].Success){$sec=[int]$m.Groups[7].Value}
+    $pm=$Text -match '(?i)\bp\.?\s?m\b|下午|午後|오후';$am=$Text -match '(?i)\ba\.?\s?m\b|上午|午前|오전'
+    if($pm -and $hour -lt 12){$hour+=12}elseif($am -and $hour -eq 12){$hour=0}
+    if($a -gt 31){$y=$a;$mo=$b;$d=$c}
+    else{
+        $monthFirst=$false
+        if($a -gt 12){$monthFirst=$false}elseif($b -gt 12){$monthFirst=$true}
+        elseif($m.Groups[2].Value -eq '/'){
+            $monthFirst=$true
+            if($Language){try{$monthFirst=([Globalization.CultureInfo]::GetCultureInfo($Language).DateTimeFormat.ShortDatePattern -match '^\W*M')}catch{}}
+        }
+        $y=$c;if($monthFirst){$mo=$a;$d=$b}else{$d=$a;$mo=$b}
+    }
+    if($y -lt 100){$y+=2000}
+    try{return [datetime]::new($y,$mo,$d,$hour,[int]$m.Groups[6].Value,$sec,[DateTimeKind]::Utc).ToLocalTime()}catch{return $null}
+}
+
+function ConvertFrom-SrtTrail {
+    # Wertet SrtTrail.txt über den Aufbau aus, nicht über die (übersetzten) Beschriftungen:
+    # Kopf = "<Text>: <Zeitpunkt>" und "<Text>: <Anzahl>"; Ursache = Abschnitt nach einer Strichlinie ohne Fehlercode/Dauer.
+    param([string[]]$Lines,[string]$Language)
+    $clean=@($Lines | ForEach-Object {([string]$_) -replace '[\u200E\u200F\u202A-\u202E\uFEFF]',''})
+    $lastBoot='';$attempts='';$causes=New-Object 'System.Collections.Generic.List[string]'
+    foreach($l in $clean){
+        if($l -match '\\Device\\'){break}
+        if(-not $lastBoot -and $l -match '^[^:：]+[:：]\s*(.*\d{1,4}\s*[./\-]\s*\d{1,2}\s*[./\-]\s*\d{1,4}\D.*)$'){$lastBoot=$Matches[1].Trim()}
+        elseif(-not $attempts -and $l -match '^[^:：]+[:：]\s*(\d+)\s*$'){$attempts=$Matches[1]}
+    }
+    for($i=1;$i -lt $clean.Count;$i++){
+        if($clean[$i] -notmatch '^\s*-{5,}\s*$' -or -not $clean[$i-1].Trim()){continue}
+        $body=@();for($j=$i+1;$j -lt $clean.Count;$j++){$t=$clean[$j].Trim();if(-not $t){if($body.Count){break};continue};if($t -match '^-{5,}$'){$body=@();break};$body+=$t}
+        if(-not $body.Count -or $body.Count -gt 3){continue}
+        if(@($body | Where-Object {$_ -match '(?i)0x[0-9a-f]+|=\s*\S|\\Device\\|[:：]\s*\d'}).Count){continue}
+        if(-not $causes.Contains($body[0])){[void]$causes.Add($body[0])}
+    }
+    return [pscustomobject]@{LastBoot=$lastBoot;LastBootDate=$(if($lastBoot){ConvertTo-SrtDate -Text $lastBoot -Language $Language}else{$null});Attempts=$attempts;Causes=$causes.ToArray();Recognised=[bool]($lastBoot -or $attempts -or $causes.Count)}
+}
+
 function Get-StartupRepairInfo {
-    # Wertet das Protokoll der Windows-Startreparatur (WinRE) aus: Windows\System32\LogFiles\Srt\SrtTrail.txt (+ SrtTrail.log).
+    # Wertet das Protokoll der Windows-Startreparatur (WinRE) aus: Windows\System32\LogFiles\Srt\SrtTrail.txt (+ SrtTrail.log), Windows-Sprache beliebig.
     param([string]$WindowsRoot,[string]$LogPath)
     $dir=Join-Path $WindowsRoot 'Windows\System32\LogFiles\Srt'
     $txt=Join-Path $dir 'SrtTrail.txt'
     if(-not (Test-Path -LiteralPath $txt -PathType Leaf)){return $null}
-    $lines=@(Get-SharedLogLines $txt | ForEach-Object {([string]$_) -replace '[‎‏]',''})
-    $lastBoot='';$attempts='';$causes=New-Object 'System.Collections.Generic.List[string]'
-    for($i=0;$i -lt $lines.Count;$i++){
-        $l=$lines[$i]
-        if(-not $lastBoot -and $l -match '^\s*(Zeitpunkt des letzten erfolgreichen Starts|Last successful boot time)\s*:\s*(.+)$'){$lastBoot=$Matches[2].Trim()}
-        elseif(-not $attempts -and $l -match '^\s*(Anzahl von Reparaturversuchen|Number of repair attempts)\s*:\s*(\d+)'){$attempts=$Matches[2]}
-        elseif($l -match '^\s*(Gefundene Fehlerursache|Root cause found)\s*:'){
-            for($j=$i+1;$j -lt [Math]::Min($i+4,$lines.Count);$j++){$c=$lines[$j].Trim();if($c -and $c -notmatch '^-+$'){if(-not $causes.Contains($c)){[void]$causes.Add($c)};break}}
-        }
-    }
+    $language='';try{$language=(Get-OfflineLanguageInfo -WindowsRoot $WindowsRoot).Default}catch{}
+    $parsed=ConvertFrom-SrtTrail -Lines @(Get-SharedLogLines $txt) -Language $language
+    $lastBoot=$parsed.LastBoot;$attempts=$parsed.Attempts;$causes=$parsed.Causes
     $tokens=@()
     $bin=Join-Path $dir 'SrtTrail.log'
     if(Test-Path -LiteralPath $bin -PathType Leaf){
@@ -2443,14 +2689,11 @@ function Get-StartupRepairInfo {
             $tokens=@([regex]::Matches([Text.Encoding]::Unicode.GetString($buf),'\b(Faulty\w+|\w+Corrupt\w*|Bad\w+Driver\w*)\b') | ForEach-Object Value | Select-Object -Unique)
         }catch{}
     }
-    $lastBootDate=$null
-    $m=[regex]::Match($lastBoot,'(\d{1,2})\.(\d{1,2})\.(\d{4})\s+(\d{1,2}):(\d{2}):(\d{2})')
-    if($m.Success){try{$lastBootDate=[datetime]::new([int]$m.Groups[3].Value,[int]$m.Groups[2].Value,[int]$m.Groups[1].Value,[int]$m.Groups[4].Value,[int]$m.Groups[5].Value,[int]$m.Groups[6].Value,[DateTimeKind]::Utc).ToLocalTime()}catch{}}
-    else{$m=[regex]::Match($lastBoot,'(\d{1,2})/(\d{1,2})/(\d{4})\s+(\d{1,2}):(\d{2}):(\d{2})');if($m.Success){try{$lastBootDate=[datetime]::new([int]$m.Groups[3].Value,[int]$m.Groups[1].Value,[int]$m.Groups[2].Value,[int]$m.Groups[4].Value,[int]$m.Groups[5].Value,[int]$m.Groups[6].Value,[DateTimeKind]::Utc).ToLocalTime()}catch{}}}
+    $lastBootDate=$parsed.LastBootDate
     if($lastBootDate){$lastBoot=$lastBootDate.ToString('dd.MM.yyyy HH:mm')+' Uhr'}
     $attemptCount=0;[void][int]::TryParse($attempts,[ref]$attemptCount)
-    $info=[pscustomobject]@{LastBoot=$lastBoot;LastBootDate=$lastBootDate;Attempts=$attempts;AttemptCount=$attemptCount;Causes=$causes.ToArray();Tokens=$tokens;FaultyLcu=($tokens -contains 'FaultyLCUInstalled');FileTime=(Get-Item -LiteralPath $txt -Force).LastWriteTime}
-    Add-ToolkitLog $LogPath ("Windows-Startreparatur (SrtTrail): letzter erfolgreicher Start {0}; Reparaturversuche {1}; Ursache: {2}{3}" -f $(if($lastBoot){$lastBoot}else{'unbekannt'}),$(if($attempts){$attempts}else{'?'}),$(if($causes.Count){$causes -join ' | '}else{'keine angegeben'}),$(if($tokens.Count){' ['+($tokens -join ', ')+']'}else{''}))
+    $info=[pscustomobject]@{LastBoot=$lastBoot;LastBootDate=$lastBootDate;Attempts=$attempts;AttemptCount=$attemptCount;Causes=@($causes);Recognised=$parsed.Recognised;Language=$language;Tokens=$tokens;FaultyLcu=($tokens -contains 'FaultyLCUInstalled');FileTime=(Get-Item -LiteralPath $txt -Force).LastWriteTime}
+    Add-ToolkitLog $LogPath ("Windows-Startreparatur (SrtTrail): letzter erfolgreicher Start {0}; Reparaturversuche {1}; Ursache: {2}{3}" -f $(if($lastBoot){$lastBoot}else{'unbekannt'}),$(if($attempts){$attempts}else{'?'}),$(if($causes.Count){$causes -join ' | '}elseif(-not $parsed.Recognised){'Protokoll nicht auswertbar'}else{'keine angegeben'}),$(if($tokens.Count){' ['+($tokens -join ', ')+']'}else{''}))
     return $info
 }
 
@@ -2506,7 +2749,8 @@ function Get-OfflineLanguage {
             $m=[regex]::Match([string]$line,'^\s*Default system UI language\s*:\s*([A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})+)')
             if($m.Success){return $m.Groups[1].Value}
         }
-    }catch{Add-ToolkitLog $LogPath "Sprache konnte nicht ermittelt werden: $($_.Exception.Message)"}
+    }catch{Add-ToolkitLog $LogPath "Sprache per DISM nicht ermittelbar: $($_.Exception.Message)"}
+    try{$info=Get-OfflineLanguageInfo -WindowsRoot $WindowsRoot;if($info.Default){Add-ToolkitLog $LogPath ("Sprache laut Registry: {0} (installierte Sprachpakete: {1})" -f $info.Default,$(if($info.Installed.Count){$info.Installed -join ', '}else{'unbekannt'}));return $info.Default}}catch{}
     return ''
 }
 
@@ -2556,21 +2800,24 @@ function Select-MatchingWimIndex {
         $summary="Index $index | $imageFamily | $edition | Build $build | $archText | $languageText"
         [void]$imageSummaries.Add($summary)
         Write-Host ("Index {0}: {1} | {2} | Build {3} | {4} | {5}" -f $index,$name,$edition,$build,$archText,$languageText)
-        if($imageFamily -eq $target.Family -and $edition -ieq $target.Edition -and $build -in $expected -and $arch -ieq $target.Arch -and $languageOK){[void]$candidates.Add([pscustomobject]@{Index=$index;Name=$name;Family=$imageFamily;Edition=$edition;Build=$build;Arch=$arch;Language=$languageText;Revision=$spBuild})}
+        if($imageFamily -eq $target.Family -and $edition -ieq $target.Edition -and $build -in $expected -and $arch -ieq $target.Arch){[void]$candidates.Add([pscustomobject]@{Index=$index;Name=$name;Family=$imageFamily;Edition=$edition;Build=$build;Arch=$arch;Language=$languageText;Languages=$imageLanguages;LanguageOK=$languageOK;Revision=$spBuild})}
     }
     if(-not $candidates.Count){
         Add-ToolkitLog $LogPath ("Kein kompatibles Abbild für {0} Build {1}, Edition {2}, Architektur {3}, Sprache {4}. Verfügbare Abbildindizes: {5}" -f $target.Family,$target.Build,$target.Edition,$target.Arch,$target.Language,($imageSummaries -join ' || '))
-        throw ("Kein passendes Windows-Image in {0} gefunden. Ziel ist {1} Build {2}, Edition {3}; es werden nur Images derselben Windows-Generation, Edition, Architektur und Sprache akzeptiert. Verfügbare Indizes stehen im Protokoll." -f (Split-Path -Leaf $WimFile),$target.Family,$target.Build,$target.Edition)
+        throw ("Kein passendes Windows-Image in {0} gefunden. Ziel ist {1} Build {2}, Edition {3}; es werden nur Images derselben Windows-Generation, Edition und Architektur akzeptiert. Verfügbare Indizes stehen im Protokoll." -f (Split-Path -Leaf $WimFile),$target.Family,$target.Build,$target.Edition)
     }
+    # Andere Sprache (22.12.2026: Windows mit niederländischem Sprachpaket, deutsches Abbild): sprachneutrale Dateien lassen sich trotzdem reparieren.
+    $candidates=@(@($candidates.ToArray() | Where-Object {$_.LanguageOK})+@($candidates.ToArray() | Where-Object {-not $_.LanguageOK}))
     # Auswahl per Klick (2.28): passende Abbilder als Zeilen; die Wahl ist zugleich die Bestätigung.
-    $items=@($candidates | ForEach-Object {@{Title=('Index {0}: {1}' -f $_.Index,$_.Name);Sub=('Edition {0} · Build {1}{2} · {3} · {4} · {5}' -f $_.Edition,$_.Build,$(if($_.Revision){'.'+$_.Revision}else{''}),$_.Arch,$_.Language,(Split-Path -Leaf $WimFile));Short=('Index {0}' -f $_.Index);Badge='passt';BadgeKind='green'}})
+    $items=@($candidates | ForEach-Object {@{Title=('Index {0}: {1}' -f $_.Index,$_.Name);Sub=('Edition {0} · Build {1}{2} · {3} · {4} · {5}' -f $_.Edition,$_.Build,$(if($_.Revision){'.'+$_.Revision}else{''}),$_.Arch,$_.Language,(Split-Path -Leaf $WimFile))+$(if($_.LanguageOK){''}else{' · repariert nur sprachneutrale Dateien'});Short=('Index {0}' -f $_.Index);Badge=$(if($_.LanguageOK){'passt'}else{'andere Sprache'});BadgeKind=$(if($_.LanguageOK){'green'}else{'orange'})}})
     $prompt=('Kunden-Windows: {0} {1}, Build {2}, {3}, {4}. Dieses Abbild wird als Reparaturquelle für DISM verwendet:' -f $target.Family,$target.Edition,$target.Build,$target.Arch,$target.Language)
     $index=Read-TaskChoice -Prompt $prompt -Title 'Windows-Abbild bestätigen' -Items $items -Default 0 -Nav 'Abbild'
     if($index -lt 0){throw 'WIM-Index nicht bestaetigt; Reparatur abgebrochen.'}
     $selected=$candidates[$index]
     $selectedText=("Index {0}: {1} | Edition {2} | Build {3} | {4} | {5}" -f $selected.Index,$selected.Name,$selected.Edition,$selected.Build,$selected.Arch,$selected.Language)
     Write-Host "`nPassender Index: $selectedText" -ForegroundColor Green
-    $script:SelectedWimRevision=[string]$selected.Revision
+    $script:SelectedWimRevision=[string]$selected.Revision;$script:SelectedWimLanguages=@($selected.Languages)
+    if(-not $selected.LanguageOK){Add-ToolkitLog $LogPath ("WARNUNG: Windows-Abbild in anderer Sprache ({0}) als das Kunden-Windows ({1}): Sprachdateien lassen sich daraus nicht reparieren, sprachneutrale Dateien schon." -f $selected.Language,$target.Language)}
     $selectedIndex=[int]$selected.Index
     if($selectedIndex -lt 1){throw 'Ungültiger WIM-Index ausgewählt; Abbruch.'}
     return $selectedIndex
@@ -2941,35 +3188,56 @@ function Get-SharedLogLines {
 }
 
 function Get-DismCorruptionSummary {
+    # Offene Dateien laut Abschlussliste von DISM ("CSI Payload Corrupt", letzter Stand je Datei; "(Fixed)" = repariert).
+    # Rückgabe: Files, Versions, Items (File/Language), Fixed.
     param([string]$DismLog)
-    $files=New-Object 'System.Collections.Generic.List[string]'
-    $versions=@{}
+    $state=[ordered]@{};$old=[ordered]@{}
     if(Test-Path -LiteralPath $DismLog -PathType Leaf){
         foreach($line in (Get-SharedLogLines $DismLog)){
+            if($line.IndexOf('CSI Payload Corrupt',[StringComparison]::Ordinal) -ge 0){
+                $m=[regex]::Match($line,'CSI Payload Corrupt\s+(?:\(\w+\)\s*)?(\(Fixed\))?\s*([^\s\\]+)\\(.+?)\s*$')
+                if($m.Success){$state[$m.Groups[2].Value+'\'+$m.Groups[3].Value]=$m.Groups[1].Success}
+                continue
+            }
             if($line.IndexOf('Unable to repair payload file',[StringComparison]::Ordinal) -lt 0){continue}
-            $fm=[regex]::Match($line,"payload file \(\[l:\d+\]'([^']+)'\)")
-            if($fm.Success){[void]$files.Add($fm.Groups[1].Value)}
-            $vm=[regex]::Match($line,'_(\d+\.\d+\.\d+\.\d+)_none_')
-            if($vm.Success){$v=$vm.Groups[1].Value;if($versions.ContainsKey($v)){$versions[$v]=$versions[$v]+1}else{$versions[$v]=1}}
+            $m=[regex]::Match($line,"payload file \(\[l:\d+\]'([^']+)'\).*?component \(\[[^\]]*\]'([^']+)'")
+            if($m.Success){$old[$m.Groups[2].Value+'\'+$m.Groups[1].Value]=$false}
         }
     }
-    return [pscustomobject]@{Files=@($files);Versions=$versions}
+    if(-not $state.Count){$state=$old}
+    $items=@();$fixed=0;$versions=@{}
+    foreach($k in @($state.Keys)){
+        if($state[$k]){$fixed++;continue}
+        $component=$k.Substring(0,$k.IndexOf('\'));$file=[regex]::Match($k,'[^\\]+$').Value
+        $items+=[pscustomobject]@{File=$file;Language=(Get-ComponentLanguage $component)}
+        $vm=[regex]::Match($component,'_(\d+\.\d+\.\d+\.\d+)_')
+        if($vm.Success){$v=$vm.Groups[1].Value;if($versions.ContainsKey($v)){$versions[$v]=$versions[$v]+1}else{$versions[$v]=1}}
+    }
+    return [pscustomobject]@{Files=@($items | ForEach-Object {$_.File});Versions=$versions;Items=$items;Fixed=$fixed}
 }
 
 function Get-SfcSummary {
     param([string]$SfcLog)
     $repaired=New-Object 'System.Collections.Generic.List[string]'
-    $failed=New-Object 'System.Collections.Generic.List[string]'
+    $failed=@{}
     if(Test-Path -LiteralPath $SfcLog -PathType Leaf){
         foreach($line in (Get-SharedLogLines $SfcLog)){
             if($line.IndexOf('[SR] ',[StringComparison]::Ordinal) -lt 0){continue}
-            $m=[regex]::Match($line,'Cannot repair member file[^'']*''([^'']+)''')
-            if($m.Success){[void]$failed.Add($m.Groups[1].Value);continue}
+            $m=[regex]::Match($line,'Cannot repair member file[^'']*''([^'']+)''(?: of ([^,]+))?')
+            if($m.Success){
+                $c=[regex]::Match($line,'culture (?:\[[^\]]*\])?''([^'']+)''');$lang=''
+                if($c.Success){$lang=ConvertTo-LanguageName $c.Groups[1].Value}
+                if(-not $lang){$lang=Get-ComponentLanguage $m.Groups[2].Value}
+                $key=$m.Groups[1].Value+'|'+$lang
+                if(-not $failed.ContainsKey($key)){$failed[$key]=[pscustomobject]@{File=$m.Groups[1].Value;Language=$lang}}
+                continue
+            }
             $m=[regex]::Match($line,'\[SR\] Repairing file (.+?) from store')
             if($m.Success){[void]$repaired.Add(([regex]::Match($m.Groups[1].Value,'[^\\/]+$')).Value)}
         }
     }
-    return [pscustomobject]@{Repaired=@($repaired | Sort-Object -Unique);Failed=@($failed | Sort-Object -Unique)}
+    $items=@($failed.Values | Sort-Object File,Language)
+    return [pscustomobject]@{Repaired=@($repaired | Sort-Object -Unique);Failed=@($items | ForEach-Object {$_.File});Items=$items}
 }
 
 function Get-CrystalDiskInfoReport {
@@ -3000,12 +3268,34 @@ function Get-CrystalDiskInfoReport {
     return ,$lines
 }
 
+# Bekannte SSD-Firmwarefehler (Modellname laut CrystalDiskInfo); gleiche Tabelle wie System-Service-Kit (Python KNOWN_SSD_FIRMWARE_ISSUES,
+# PowerShell $script:KnownSsdFirmwareIssues). Micron: Dell KB 000464492 (Techniker-News 21.12.2026) – ab 65.535 h extrem langsam.
+$script:KnownSsdFirmwareIssues=@(
+    [pscustomobject]@{Name='Micron 5100/5200/5300/5400';Model='(?i)micron.?5[1-4]00|^MTFDD[AV]K\d+T(BY|CB|CC|DC|DD|DN|DS|DT|GA|GB)\b';WarnHours=60000;LimitHours=65535;Note='Firmwarefehler (Dell KB 000464492): ab 65.535 Betriebsstunden extrem langsam, SMART kann unauffällig bleiben. Mindest-Firmware laut Dell: 5100 L013, 5200 F006; 5300/5400 noch ohne Lösung'}
+)
+$script:SsdFirmwareIssue=$null
+
+function Get-SsdFirmwareIssue {
+    # Bekannter SSD-Firmwarefehler? -> @{Level='limit'|'warn'|'info';Text} oder $null
+    param([string]$Model,[string]$HoursText,[string]$Firmware)
+    $hours=$null;$m=[regex]::Match([string]$HoursText,"\d[\d.,' ]*");if($m.Success){$d=$m.Value -replace '\D','';if($d){$hours=[int64]$d}}
+    $de=[Globalization.CultureInfo]'de-DE'
+    foreach($i in $script:KnownSsdFirmwareIssues){
+        if($Model.Trim() -notmatch $i.Model){continue}
+        $fw=if($Firmware){', Firmware '+$Firmware}else{''}
+        if($null -ne $hours -and $hours -ge ($i.LimitHours-50)){return @{Level='limit';Text=('SSD-FIRMWAREFEHLER {0} ({1}{2}): {3} Betriebsstunden – {4}.' -f $Model,$i.Name,$fw,$hours.ToString('N0',$de),$i.Note)}}
+        if($null -ne $hours -and $hours -ge $i.WarnHours){return @{Level='warn';Text=('HINWEIS: {0} ({1}{2}) hat {3} Betriebsstunden – kurz vor der Grenze {4}: {5}.' -f $Model,$i.Name,$fw,$hours.ToString('N0',$de),([int64]$i.LimitHours).ToString('N0',$de),$i.Note)}}
+        return @{Level='info';Text=('{0} gehört zu {1}{2} – bekannter Firmwarefehler ab {3} Betriebsstunden (derzeit {4}).' -f $Model,$i.Name,$fw,([int64]$i.LimitHours).ToString('N0',$de),$(if($null -eq $hours){'unbekannt'}else{$hours.ToString('N0',$de)}))}
+    }
+    return $null
+}
+
 function Get-DiskHealth {
     # SMART-Kurzpruefung des Datentraegers mit dem Kunden-Windows (vor CHKDSK). Bricht nie die Reparatur ab.
     # Status: 'Gut' | 'Vorsicht' | 'Schlecht' | 'Unbekannt'
     param([string]$WindowsDrive,[string]$LogDir,[string]$LogPath)
     $ErrorActionPreference='Continue'
-    $status='Unbekannt';$details=New-Object 'System.Collections.Generic.List[string]'
+    $status='Unbekannt';$details=New-Object 'System.Collections.Generic.List[string]';$script:SsdFirmwareIssue=$null;$script:DiskCrcErrors=@()
     try{
         Initialize-WinLiveDisk
         $letter=$WindowsDrive.Substring(0,1).ToUpperInvariant()
@@ -3025,8 +3315,12 @@ function Get-DiskHealth {
             $blocks=New-Object 'System.Collections.Generic.List[object]';$current=$null
             foreach($line in $report){
                 if([string]$line -match '^\s*\(\d+\)\s+\S'){$current=@{};[void]$blocks.Add($current);continue}
+                if($current -and [string]$line -match '^C7\s+[_\d]+\s+[_\d]+\s+[_\d]+\s+([0-9A-Fa-f]{8,14})\s'){$rawHex=$Matches[1];$current['CRC']=[Convert]::ToInt64($rawHex.Substring($rawHex.Length-8),16);continue}
                 if($current -and [string]$line -match '^\s*([A-Za-z][A-Za-z \-/]*?)\s*:\s*(.*\S)\s*$'){if(-not $current.ContainsKey($Matches[1])){$current[$Matches[1]]=$Matches[2]}}
             }
+            # Übertragungsfehler (SMART C7, UltraDMA/CRC) aller SATA-Laufwerke: Kabel/Stecker/Anschluss; Zähler über die gesamte Lebensdauer.
+            $script:DiskCrcErrors=@($blocks | Where-Object {$_.ContainsKey('CRC') -and $_['CRC'] -ge 100 -and [string]$_['Interface'] -notmatch '(?i)USB'} | ForEach-Object {[pscustomobject]@{Model=[string]$_['Model'];Letter=[string]$_['Drive Letter'];Count=[int64]$_['CRC']}})
+            foreach($ce in $script:DiskCrcErrors){[void]$details.Add(('HINWEIS: {0} ({1}): {2} Übertragungsfehler (CRC) seit Inbetriebnahme – SATA-Kabel, Stecker oder Anschluss prüfen' -f $ce.Model,$ce.Letter,$ce.Count.ToString('N0',[Globalization.CultureInfo]'de-DE')))}
             $hit=$blocks | Where-Object {$_.ContainsKey('Drive Letter') -and ([string]$_['Drive Letter']) -match ("(^|\s){0}:" -f $letter)} | Select-Object -First 1
             if($hit){
                 $health=[string]$hit['Health Status']
@@ -3035,6 +3329,8 @@ function Get-DiskHealth {
                 if($health -match '(?i)^(bad|schlecht)'){$status='Schlecht'}
                 elseif($health -match '(?i)^(caution|vorsicht)' -and $status -ne 'Schlecht'){$status='Vorsicht'}
                 elseif($health -match '(?i)^(good|gut)' -and $status -eq 'Unbekannt'){$status='Gut'}
+                $fwIssue=Get-SsdFirmwareIssue -Model ([string]$hit['Model']) -HoursText ([string]$hit['Power On Hours']) -Firmware ([string]$hit['Firmware'])
+                if($fwIssue){[void]$details.Add($fwIssue.Text);$script:SsdFirmwareIssue=$fwIssue;if($fwIssue.Level -eq 'limit' -and $status -ne 'Schlecht'){$status='Vorsicht'}}
             }elseif(-not @($blocks | Where-Object {$_.Count}).Count){[void]$details.Add('CrystalDiskInfo: keine Datenträger mit SMART-Daten erkannt (z. B. virtuelle Platte oder RAID-Controller)')}
             else{[void]$details.Add("CrystalDiskInfo: kein Eintrag für Laufwerk $letter`: gefunden (siehe WinRE_SMART_CrystalDiskInfo.txt)")}
         }
@@ -3676,14 +3972,37 @@ function Invoke-StartupDiagnosis {
         Add-ReportDetail 'Festplattenzustand (SMART)' $(switch($disk){'Gut'{'Gut'}'Vorsicht'{'Vorsicht – Auffälligkeiten'}'Schlecht'{'Schlecht – drohender Ausfall'}default{'Nicht ermittelbar'}})
         if($disk -eq 'Schlecht'){Add-DiagnosisRecommendation $rec 1 'Backup' 'Kundendaten sichern' 'Der Datenträger meldet einen drohenden Ausfall. Zuerst die Daten sichern und den Datenträger tauschen – Reparaturen (v. a. CHKDSK) belasten ihn zusätzlich.'}
         elseif($disk -eq 'Vorsicht'){Add-DiagnosisRecommendation $rec 2 'Backup' 'Kundendaten sichern' 'Der Datenträger meldet Auffälligkeiten (SMART: Vorsicht). Vor jeder Reparatur die Daten sichern.'}
+        if($script:SsdFirmwareIssue -and $script:SsdFirmwareIssue.Level -eq 'limit'){& $fact ('SMART: '+$script:SsdFirmwareIssue.Text);Add-DiagnosisRecommendation $rec 2 '' 'SSD-Firmwarefehler' ('Bekannter Firmwarefehler: '+$script:SsdFirmwareIssue.Text+' Erklärt „PC extrem langsam/startet ewig“ auch bei gutem SMART-Zustand. Daten sichern, Firmware-Update des Geräteherstellers (z. B. Dell) bzw. von Micron prüfen, sonst SSD tauschen.')}
+        elseif($script:SsdFirmwareIssue -and $script:SsdFirmwareIssue.Level -eq 'warn'){Add-DiagnosisRecommendation $rec 5 '' 'SSD-Firmware prüfen' ($script:SsdFirmwareIssue.Text+' Firmware-Update prüfen bzw. Tausch einplanen.')}
         try{$di=New-Object IO.DriveInfo $root;$freeGb=[Math]::Round($di.AvailableFreeSpace/1GB,1);& $fact ("Freier Speicher auf {0}: {1} GB von {2} GB" -f $drive.TrimEnd('\'),$freeGb,[Math]::Round($di.TotalSize/1GB));if($freeGb -lt 1){Add-DiagnosisRecommendation $rec 1 '' 'Speicherplatz freigeben' "Nur $freeGb GB frei: Windows kann so weder Updates abschließen noch zuverlässig starten. Zuerst Platz schaffen (Daten sichern und auslagern, Temp-Ordner leeren)."}elseif($freeGb -lt 8){Add-DiagnosisRecommendation $rec 5 '' 'Speicherplatz freigeben' "Nur $freeGb GB frei: kumulative Updates brauchen meist 10 GB oder mehr und scheitern sonst."}
             elseif($freeGb -lt 15 -or ($di.TotalSize -gt 0 -and $di.AvailableFreeSpace/$di.TotalSize -lt 0.10)){Add-DiagnosisRecommendation $rec 6 '' 'Speicherplatz freigeben' ("Nur {0} GB frei ({1:N0} % des Laufwerks): Windows und Updates werden langsam bzw. unzuverlässig. Sobald Windows startet, aufräumen (System-Service-Kit 'Bereinigung (Temp & Caches)', Daten auslagern)." -f $freeGb,($di.AvailableFreeSpace*100/$di.TotalSize))}}catch{}
+
+        if($script:DiskCrcErrors.Count){
+            $crcText=@($script:DiskCrcErrors | ForEach-Object {'{0} ({1}) {2}' -f $_.Model,$_.Letter,$_.Count.ToString('N0',[Globalization.CultureInfo]'de-DE')}) -join '; '
+            & $fact "SATA-Übertragungsfehler (CRC): $crcText"
+            Add-ReportDetail 'SATA-Übertragungsfehler (CRC)' $crcText
+            Add-DiagnosisRecommendation $rec 5 '' 'SATA-Kabel prüfen (Übertragungsfehler)' "Übertragungsfehler zwischen Laufwerk und Mainboard: $crcText. Meist Kabel, Stecker oder Anschluss; mögliche Ursache für beschädigte Dateien. Der Zähler läuft über die gesamte Lebensdauer – nur ein weiterer Anstieg belegt ein aktuelles Problem."
+        }
+
+        # ---- Registry und Sprache (22.12.2026)
+        $hives=$null
+        try{$hives=Test-OfflineRegistry -WindowsRoot $root -LogPath $log
+            if($hives.Damaged){
+                & $fact ('WINDOWS-REGISTRY ZERSTÖRT: '+($hives.Problems -join '; ')+'. '+$hives.RegBack+'.')
+                Add-ReportDetail 'Windows-Registry' ('Zerstört – '+($hives.Problems -join '; '))
+            }else{& $fact 'Windows-Registry (SYSTEM, SOFTWARE): Kernbereiche vollständig.'}
+        }catch{Add-ToolkitLog $log "WARNUNG: Registry-Prüfung fehlgeschlagen: $($_.Exception.Message)"}
+        try{$langInfo=Get-OfflineLanguageInfo -WindowsRoot $root
+            if($langInfo.Default){$langText=if($langInfo.Certain){$langInfo.Default}else{'mehrere, Hauptsprache nicht feststellbar'};if($langInfo.Installed.Count -gt 1){$langText+=' (Sprachpakete: '+($langInfo.Installed -join ', ')+')'};& $fact "Windows-Sprache: $langText";Add-ReportDetail 'Windows-Sprache' $langText}}catch{}
 
         # ---- Windows-Startreparatur
         Write-Host "`n[2/8] Protokoll der Windows-Startreparatur (SrtTrail) …" -ForegroundColor Cyan
         $srt=$null;try{$srt=Get-StartupRepairInfo -WindowsRoot $root -LogPath $log}catch{Add-ToolkitLog $log "WARNUNG: SrtTrail: $($_.Exception.Message)"}
         $srtOrig=$srt
-        if($srt){& $fact ("Startreparatur: {0} Versuche, letzter erfolgreicher Start {1}, Ursache: {2}" -f $srt.Attempts,$srt.LastBoot,$(if($srt.Causes.Count){$srt.Causes -join ' | '}else{'keine'}))}
+        # Protokoll mitnehmen (Auswertung am Arbeitsplatz)
+        foreach($sf in 'SrtTrail.txt','SrtTrail.log'){try{$sp0=Join-Path $root ("Windows\System32\LogFiles\Srt\"+$sf);if([IO.File]::Exists($sp0) -and ([IO.FileInfo]$sp0).Length -lt 10MB){[IO.File]::Copy($sp0,(Join-Path $logDir $sf),$true)}}catch{}}
+        if($srt -and -not $srt.Recognised){& $fact 'Startreparatur: Protokoll vorhanden, Inhalt aber nicht auswertbar (Kopie SrtTrail.txt im Protokollordner).'}
+        elseif($srt){& $fact ("Startreparatur: {0} Versuche, letzter erfolgreicher Start {1}, Ursache: {2}" -f $(if($srt.Attempts){$srt.Attempts}else{'unbekannt viele'}),$(if($srt.LastBoot){$srt.LastBoot}else{'unbekannt'}),$(if($srt.Causes.Count){$srt.Causes -join ' | '}else{'keine'}))}
         else{& $fact 'Kein Protokoll der Windows-Startreparatur vorhanden (WinRE hat noch nicht automatisch repariert).'}
         # Ist das SrtTrail-Protokoll überholt? Lief Windows danach noch (neuestes Ereignis im System-Ereignisprotokoll),
         # gelten dessen "letzter erfolgreicher Start" und Ursache nicht mehr.
@@ -3966,10 +4285,10 @@ function Invoke-StartupDiagnosis {
         if($badFiles.Count){Add-DiagnosisRecommendation $rec 3 '' 'Beschädigte Treiberdateien ersetzen' ("{0} Treiberdatei(en) sind verändert oder beschädigt ({1}). Windows abgesichert starten und den zugehörigen Treiber bzw. das Programm neu installieren; Datenträger prüfen (SMART/CHKDSK)." -f $badFiles.Count,((@($badFiles | ForEach-Object {$_.File})) -join ', '))}
 
         # ---- Bootdateien: SrtTrail-Ursachen zum Start-Manager
-        if($srt -and @($srt.Causes | Where-Object {$_ -match '(?i)Start-Manager|Startkonfiguration|Startkonfigurationsdaten|BCD|boot manager|boot configuration|winload|Startpartition|Systempartition'}).Count){
+        if($srt -and @($srt.Causes | Where-Object {$_ -match '(?i)Start-Manager|Startkonfiguration|Startkonfigurationsdaten|BCD|boot manager|boot configuration|bootmgr|winload|Startpartition|Systempartition'}).Count){
             Add-DiagnosisRecommendation $rec 3 'BootRepair' 'Bootreparatur (Startdateien neu erstellen)' ('Die Windows-Startreparatur meldet ein Problem mit dem Startvorgang: '+($srt.Causes -join '; ')+'. Die Startdateien neu erstellen (dauert ca. 1 Minute); hilft das nicht, Offline-Windows reparieren.')
         }
-        if($srt -and -not $lcuSuspect -and @($srt.Causes | Where-Object {$_ -match '(?i)Startbinär|boot binary|beschädigt|corrupt'}).Count){
+        if($srt -and -not $lcuSuspect -and @($srt.Causes | Where-Object {$_ -match $script:SrtCorruptPattern}).Count){
             Add-DiagnosisRecommendation $rec 3 'OfflineRepair' 'Offline-Windows reparieren' ('Die Windows-Startreparatur meldet beschädigte Startdateien: '+($srt.Causes -join '; ')+'. DISM/SFC und Bootdateien ausführen.')
         }
         if($removedByWinRe -or ($srt -and $srt.FaultyLcu)){
@@ -3997,6 +4316,15 @@ function Invoke-StartupDiagnosis {
             }else{
                 Add-DiagnosisRecommendation $rec 6 'OfflineRepair' 'Offline-Windows reparieren' 'Kein eindeutiger Befund. Allgemeine Reparatur: SMART, CHKDSK, DISM, SFC und bei Startproblemen die Bootdateien.'
             }
+        }
+        # ---- Zerstörte Registry: Reparaturen an Dateien/Startdateien helfen nicht -> Daten sichern, Rückkehrwege, Neuinstallation
+        if($hives -and $hives.Damaged){
+            $keep=@($rec | Where-Object {$_.TaskId -notin 'OfflineRepair','BootRepair','RemoveUpdate','DisableDriver','SystemRestore','Backup' -and $_.Title -notmatch '^(PC neu starten|Kein Startproblem)'});$rec.Clear();foreach($k in $keep){[void]$rec.Add($k)}
+            Add-DiagnosisRecommendation $rec 1 'Backup' 'Kundendaten sichern' 'Die Windows-Registry ist zerstört, Windows muss voraussichtlich neu installiert werden. Vorher alle Daten sichern (auch von weiteren Laufwerken).'
+            if($script:DiagRestorePoints){Add-DiagnosisRecommendation $rec 2 'SystemRestore' 'Systemwiederherstellung (stellt die Registry wieder her)' 'Es sind Wiederherstellungspunkte vorhanden. Sie enthalten eine ältere, evtl. noch vollständige Registry – nach der Datensicherung versuchen.'}
+            $hiveWhy='Kernbereiche fehlen: '+($hives.Problems -join '; ')+'. CHKDSK, DISM, SFC und neue Startdateien beheben das nicht. '
+            if($hives.RegBackUsable){$hiveWhy+='Rettungsweg: '+$hives.RegBack+' – nach der Datensicherung zurückkopieren. '}else{$hiveWhy+='RegBack: '+$hives.RegBack+'. '}
+            Add-DiagnosisRecommendation $rec 2 '' 'Windows-Registry zerstört' ($hiveWhy+'Mögliche Auslöser: Arbeitsspeicher, SATA-Kabel, Datenträger, Stromausfall – vor einer Neuinstallation prüfen.')
         }
         if($script:DiagRestorePoints -and @($rec | Where-Object {$_.TaskId -in 'OfflineRepair','RemoveUpdate','BootRepair'}).Count -and -not @($rec | Where-Object {$_.TaskId -eq 'SystemRestore'}).Count){
             Add-DiagnosisRecommendation $rec 7 'SystemRestore' 'Alternative: Systemwiederherstellung' 'Es sind Wiederherstellungspunkte vorhanden. Wenn die Reparatur nicht hilft: WinRE > Problembehandlung > Erweiterte Optionen > Systemwiederherstellung (Stand vor dem Problem wählen).'
@@ -4074,7 +4402,7 @@ function Invoke-BootFilesRepair {
                 Add-ToolkitLog $log "Vorhandenes BCD gesichert (wird mit den Protokollen auf den Stick kopiert): $bcdBackupDir"
             }
             $bcd=Get-WindowsExe 'bcdboot.exe'
-            $bootCode=Invoke-NativeLogged $bcd @((Join-Path $root 'Windows'),'/l','de-de','/s',("{0}:" -f $esp.Letter),'/f',$esp.Firmware) ("BCDBoot {0} nach {1}:" -f $esp.Firmware,$esp.Letter) $log
+            $bootCode=Invoke-NativeLogged $bcd @((Join-Path $root 'Windows'),'/l',(Get-BootLocale -WindowsRoot $root -Firmware $esp.Firmware),'/s',("{0}:" -f $esp.Letter),'/f',$esp.Firmware) ("BCDBoot {0} nach {1}:" -f $esp.Firmware,$esp.Letter) $log
             if($bootCode -eq 0){$bootStatus="Erfolgreich ($($esp.Firmware))"}else{$bootStatus="FEHLER Code $bootCode"}
         }else{$bootStatus='Abgebrochen'}
     }catch{
@@ -4132,7 +4460,7 @@ function Invoke-OfflineRepair {    $windows=@(Get-WindowsDriveCandidates);if(-no
         Add-ReportDetail 'Windows' ("{0} {1} (Build {2}.{3})" -f $target.Family,$editionName,$target.Build,$target.Revision)
         # Das Windows-Abbild wird erst gebraucht, wenn DISM ScanHealth einen beschädigten Komponentenspeicher meldet (s. unten).
         $imageNames=@('install_win10.esd','install_win10.wim','install_win11.wim','install_win11.esd','install.esd','install.wim')
-        $wim=$null;$index=0
+        $wim=$null;$index=0;$script:SelectedWimLanguages=@()
         # Sicherungspunkt und DISM-Arbeitsordner: Datenpartition des Sticks (Rückfall: Laufwerk mit sources-Ordner).
         $usb=Find-DataDrive
         if(-not $usb){$usb=@(Get-ReadyDriveRoots | Where-Object {$driveRoot=$_;@($imageNames | Where-Object {Test-Path -LiteralPath (Join-Path $driveRoot (Join-Path 'sources' $_)) -PathType Leaf}).Count}) | Select-Object -First 1}
@@ -4141,6 +4469,14 @@ function Invoke-OfflineRepair {    $windows=@(Get-WindowsDriveCandidates);if(-no
         New-Item -ItemType Directory -Path $scratch -ErrorAction Stop | Out-Null
         $test=Join-Path $scratch 'write_test.tmp';[IO.File]::WriteAllText($test,'test');Remove-Item -LiteralPath $test -Force
         Add-ToolkitLog $log ("DISM-Scratch: {0}" -f $scratch)
+
+        # ---- Zerstörte Registry zuerst melden: diese Reparatur kann sie nicht beheben (22.12.2026)
+        $hives=$null;try{$hives=Test-OfflineRegistry -WindowsRoot $root -LogPath $log}catch{Add-ToolkitLog $log "WARNUNG: Registry-Prüfung fehlgeschlagen: $($_.Exception.Message)"}
+        if($hives -and $hives.Damaged){
+            Add-ReportDetail 'Windows-Registry' ('Zerstört – '+($hives.Problems -join '; '))
+            Add-ReportDetail 'Empfehlung' 'Die Windows-Registrierung ist stark beschädigt: zuerst alle Daten sichern, danach Windows neu installieren, falls kein älterer Stand zurückgeholt werden kann.'
+            if(-not (Confirm-TaskAction -Prompt ("Die Windows-Registry ist zerstört:`r`n`r`n- "+($hives.Problems -join "`r`n- ")+"`r`n`r`nCHKDSK, DISM, SFC und neue Startdateien beheben das nicht. Empfohlen: hier beenden und zuerst die Kundendaten sichern.`r`n`r`nTrotzdem reparieren?") -Title 'Windows-Registry zerstört' -Icon Warning -DefaultNo)){throw 'Reparatur nicht gestartet: Windows-Registry zerstört, zuerst Daten sichern.'}
+        }
 
         # ---- Vor jeder Aenderung: Computerschutz pruefen + Offline-Sicherungspunkt (Registry) auf den Stick
         if(-not (Invoke-BeforeChangeProtection -WindowsRoot $root -DataRoot $usb -Reason 'vor_Reparatur' -LogPath $log)){throw 'Reparatur abgebrochen: kein Sicherungspunkt angelegt (nichts wurde geändert).'}
@@ -4167,6 +4503,7 @@ function Invoke-OfflineRepair {    $windows=@(Get-WindowsDriveCandidates);if(-no
         Add-ReportDetail 'Festplattenzustand (SMART)' $diskText
         if($diskStatus -eq 'Schlecht'){Add-ReportDetail 'Empfehlung' 'Datenträger umgehend ersetzen und Daten sichern – es droht Datenverlust.'}
         elseif($diskStatus -eq 'Vorsicht'){Add-ReportDetail 'Empfehlung' 'Datenträger beobachten bzw. zeitnah ersetzen und regelmäßig Daten sichern.'}
+        if($script:SsdFirmwareIssue -and $script:SsdFirmwareIssue.Level -ne 'info'){Add-ReportDetail 'SSD-Firmware' ($script:SsdFirmwareIssue.Text+' Firmware-Update des Geräteherstellers prüfen bzw. SSD tauschen (vorher Daten sichern).')}
         $chkPrompt='CHKDSK /F verändert das Dateisystem. Nur nach aktueller Sicherung ausführen. Jetzt starten?';$chkDefaultNo=$false
         if($diskStatus -eq 'Schlecht'){
             Write-Host 'ACHTUNG: Der Datenträger meldet einen drohenden Ausfall!' -ForegroundColor Red
@@ -4293,16 +4630,21 @@ function Invoke-OfflineRepair {    $windows=@(Get-WindowsDriveCandidates);if(-no
             }
             else{$dismStatus=('FEHLER (0x{0:X8})' -f $dismCode)}
         }
+        $openItems=@()
         if($dismCode -ne 0 -and $dismCode -ne 3010 -and $dismCode -ne -1){
             # Auswertung ist nur Zusatzinfo: darf SFC und Bootreparatur nie verhindern.
             try{
                 $cs=Get-DismCorruptionSummary $dismLog
                 $dismCorruptCount=$cs.Files.Count
                 if($cs.Files.Count){
-                    Add-ToolkitLog $log ("DISM: {0} Datei(en) im Komponentenspeicher nicht reparierbar (kein Ersatz in der Quelle gefunden)." -f $cs.Files.Count)
+                    Add-ToolkitLog $log ("DISM: {0} Datei(en) im Komponentenspeicher nicht reparierbar (kein Ersatz in der Quelle gefunden){1}." -f $cs.Files.Count,$(if($cs.Fixed){", $($cs.Fixed) repariert"}else{''}))
                     $versionText=(($cs.Versions.GetEnumerator() | Sort-Object Name | ForEach-Object {'{0} x{1}' -f $_.Name,$_.Value}) -join '; ')
                     Add-ToolkitLog $log ("Betroffene Komponentenversionen: {0}" -f $versionText)
                     Add-ToolkitLog $log ("Betroffene Dateien: {0}" -f (($cs.Files | Select-Object -First 30) -join ', '))
+                    $openItems+=@($cs.Items)
+                    $langCounts=Format-LanguageCounts $cs.Items
+                    if($langCounts){Add-ToolkitLog $log ("Betroffene Sprachdateien (DISM): {0}; sprachneutral: {1}" -f $langCounts,@($cs.Items | Where-Object {-not $_.Language}).Count)}
+                    if($dismCode -in -2146498529,-2146498283 -and (Test-OnlyLanguageFiles $cs.Items)){$dismStatus=("HINWEIS: nur {0} Sprachdatei(en) nicht reparierbar ({1}), für den Start unwichtig" -f $cs.Files.Count,$langCounts)}
                 }
             }catch{Add-ToolkitLog $log "WARNUNG: DISM-Protokoll konnte nicht ausgewertet werden: $($_.Exception.Message)"}
         }
@@ -4314,11 +4656,20 @@ function Invoke-OfflineRepair {    $windows=@(Get-WindowsDriveCandidates);if(-no
         try{$sfcInfo=Get-SfcSummary $sfcLog}
         catch{
             Add-ToolkitLog $log "WARNUNG: SFC-Protokoll konnte nicht ausgewertet werden: $($_.Exception.Message)"
-            $sfcInfo=[pscustomobject]@{Repaired=@();Failed=@()}
+            $sfcInfo=[pscustomobject]@{Repaired=@();Failed=@();Items=@()}
         }
         if($sfcInfo.Repaired.Count){Add-ToolkitLog $log ("SFC hat repariert ({0}): {1}" -f $sfcInfo.Repaired.Count,(($sfcInfo.Repaired | Select-Object -First 20) -join ', '))}
         if($sfcInfo.Failed.Count){Add-ToolkitLog $log ("SFC konnte NICHT reparieren ({0}): {1}" -f $sfcInfo.Failed.Count,(($sfcInfo.Failed | Select-Object -First 20) -join ', '))}
+        $openItems+=@($sfcInfo.Items);$sfcLangs=Format-LanguageCounts $sfcInfo.Items
+        if($sfcLangs){Add-ToolkitLog $log ("Betroffene Sprachdateien (SFC): {0}; sprachneutral: {1}" -f $sfcLangs,@($sfcInfo.Items | Where-Object {-not $_.Language}).Count)}
+        # Sprachen, die dem genutzten Abbild fehlen -> gezielte Empfehlung
+        $missingLangs=@($openItems | Where-Object {$_ -and $_.Language -and $script:SelectedWimLanguages -notcontains $_.Language} | ForEach-Object {$_.Language} | Sort-Object -Unique)
+        if($missingLangs.Count){
+            Add-ReportDetail 'Beschädigte Sprachdateien' ('Hinweis: '+($missingLangs -join ', ')+$(if($imageUsed){' – im genutzten Abbild ('+($script:SelectedWimLanguages -join ', ')+') nicht enthalten'}else{''}))
+            Add-ReportDetail 'Empfehlung' ('Einzelne Windows-Sprachdateien ({0}) sind beschädigt. Sie lassen sich im laufenden Windows mit Internetverbindung oder mit einem Windows-Abbild in dieser Sprache ersetzen.' -f ($missingLangs -join ', '))
+        }
         if($sfcCode -ne 0){$sfcStatus="FEHLER Code $sfcCode"}
+        elseif($sfcInfo.Failed.Count -and (Test-OnlyLanguageFiles $sfcInfo.Items)){$sfcStatus="HINWEIS: nur $($sfcInfo.Failed.Count) Sprachdatei(en) nicht reparierbar ($sfcLangs), für den Start unwichtig"}
         elseif($sfcInfo.Failed.Count){$sfcStatus="FEHLER: $($sfcInfo.Failed.Count) Datei(en) nicht reparierbar"}
         elseif($sfcInfo.Repaired.Count){$sfcStatus="OK ($($sfcInfo.Repaired.Count) Datei(en) repariert)"}
         else{$sfcStatus='OK (keine Verletzungen)'}
@@ -4345,6 +4696,7 @@ function Invoke-OfflineRepair {    $windows=@(Get-WindowsDriveCandidates);if(-no
         Add-ReportDetail 'Startdateien (Bootloader)' $(if($bootStatus -like 'Erfolgreich*'){'Neu erstellt'}else{& $friendly $bootStatus})
         Add-ToolkitLog $log "REPARATURSTATUS: Datenträger(SMART)=$diskStatus; DISM=$dismStatus; SFC=$sfcStatus; CHKDSK=$chkdskStatus; BCDBoot=$bootStatus"
         Write-Host "`nREPARATURSTATUS`nDatenträger (SMART): $diskStatus`nDISM: $dismStatus`nSFC: $sfcStatus`nCHKDSK: $chkdskStatus`nBCDBoot: $bootStatus" -ForegroundColor Cyan
+        if($hives -and $hives.Damaged){throw 'Windows-Registry zerstört: die Reparatur konnte das Startproblem nicht beheben. Daten sichern, danach Neuinstallation.'}
         if($dismStatus -clike 'FEHLER*' -or $sfcStatus -clike 'FEHLER*' -or $chkdskStatus -clike 'FEHLER*' -or $bootStatus -clike 'FEHLER*'){throw 'Mindestens ein Reparaturwerkzeug meldete einen Fehler. Protokolle pruefen.'}
     }catch{
         # Fehler ins Protokoll schreiben, BEVOR es im finally auf den Stick kopiert wird.
@@ -4399,7 +4751,7 @@ function Invoke-WorkerTask {
         # Abbruch bei einer Auswahl-Abfrage am Anfang der Aufgabe (vor jeder Änderung) = "Abgebrochen", kein Fehler
         # (Laufwerksauswahl abgebrochen stand als "Offline-Windows reparieren – Nicht erfolgreich" im Bericht).
         $abortMessage=[string]$_.Exception.Message
-        if($abortMessage -match '^(Laufwerksauswahl abgebrochen|WIM-Indexauswahl abgebrochen|WIM-Index nicht bestaetigt|Reparatur ohne passendes Abbild nicht gewünscht)'){
+        if($abortMessage -match '^(Laufwerksauswahl abgebrochen|WIM-Indexauswahl abgebrochen|WIM-Index nicht bestaetigt|Reparatur ohne passendes Abbild nicht gewünscht|Reparatur nicht gestartet)'){
             Write-Host ("`nVom Benutzer abgebrochen ({0}); nichts wurde geaendert." -f $abortMessage.TrimEnd('.')) -ForegroundColor Yellow
             Save-SessionRecord -TaskId $TaskId -Status 'Abgebrochen' -Message ("Vom Benutzer abgebrochen ({0}); nichts wurde geändert." -f $abortMessage.TrimEnd('.')) -Start $start
             return 2

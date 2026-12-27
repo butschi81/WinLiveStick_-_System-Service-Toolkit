@@ -1,5 +1,44 @@
 ﻿# Änderungen
 
+## WinLiveStick 1.17 Beta, System-Service-Kit 2.10 Beta und USB-Sync 2.12 (Dezember 2026)
+
+- **Wichtig – System-Service-Kit:** Die Bereinigung löscht keine vorbereiteten Windows-Upgrades mehr. Bis Version 2.09 konnte sie
+  `$Windows.~BT` entfernen, während ein Upgrade auf den Neustart wartete; das Upgrade scheiterte danach. Bitte aktualisieren.
+- USB-Sync: Programm-Auswahl je Stick mit Version und Empfehlung, neuer Aufgabentyp „Programmsammlung“, übersichtlichere Anzeige,
+  gleiche Einstellungen auf mehreren PCs.
+- Startanalyse und Offline-Reparatur erkennen eine zerstörte Windows-Registry (nur lesend) und empfehlen zuerst die Datensicherung.
+- SATA-Übertragungsfehler (CRC) werden gemeldet.
+- Startreparatur-Protokoll, Sprachpakete und beschädigte Sprachdateien werden unabhängig von der Windows-Sprache ausgewertet.
+- Windows-Abbilder in anderer Sprache sind als Reparaturquelle wählbar; Startmeldungen in der Sprache des Windows.
+- Bericht: Fehlgeschlagene Aufgaben erscheinen als „Nicht erfolgreich“.
+- System-Service-Kit: Startreparatur-Protokoll, SFC, DISM und Windows-Wiederherstellungsumgebung werden unabhängig von der Windows-Sprache ausgewertet.
+- System-Service-Kit: Auch CHKDSK und Ereignisprotokoll werden in jeder Windows-Sprache ausgewertet; wiederholte Programmabstürze stehen wieder im Bericht.
+
+## WinLiveStick 1.16 Beta und System-Service-Kit 2.07 Beta (Dezember 2026)
+
+Die ausführlichen Änderungen stehen in den `Patchnotes.txt` der beiden Programme.
+
+**System-Service-Kit 2.07 Beta**
+- Bericht: Der QR-Code mit der russischen Fassung (aus 2.06) ist wieder entfernt – er war mit dem Handy nicht lesbar.
+- Windows Update: Hinweis zum Fehler 0x800f081f (KB5135566) auf den Stand von Microsoft gebracht (seit 16.12.2026 gemildert);
+  neue Reihenfolge: Windows Update erneut, dann „Jetzt neu installieren“ unter Einstellungen > System > Wiederherstellung,
+  erst danach Inplace-Upgrade.
+- SMART: bekannte SSD-Firmwarefehler werden erkannt (pflegbare Tabelle). Erster Eintrag: Micron 5100/5200/5300/5400 – ab
+  65.535 Betriebsstunden extrem langsam, obwohl SMART „gut“ zeigen kann (Hinweis ab 60.000 h).
+- Windows 11 ohne aktives TPM: Empfehlung, wenn das November-Update 2026 installiert ist (bekanntes Microsoft-Problem mit
+  hoher CPU-Last durch svchost und langsamer Anmeldung).
+- Windows 11 im Legacy-BIOS-Modus: Hinweis, dass künftige Windows-11-Versionen UEFI brauchen, mit Schritten für mbr2gpt.
+
+**System-Service-Kit 2.06 Beta**
+- Systemdiagnose, Grafik: Jeder Windows-Fehlerbericht zählt nur noch einmal (vorher wurden Sendeversuche mitgezählt);
+  Abstürze vor einer Neuinstallation des Grafiktreibers werden nicht mehr gewertet; die Empfehlung nennt die gefundenen Codes.
+- Systemdiagnose / Startprobleme: vom Benutzer bestätigte, selbst ausgelöste Abschaltungen zählen nicht als Einfrieren.
+- Leistungsanalyse: „Aus dem Autostart nehmen“ nur noch, wenn das Programm wirklich im Autostart steht.
+
+**WinLiveStick 1.16 Beta**
+- SMART-Prüfung: bekannte SSD-Firmwarefehler (Micron 5100–5400, ab 65.535 Betriebsstunden) werden erkannt; der Datenträger
+  gilt dann als „Vorsicht“, Empfehlung und Bericht nennen den Fehler – erklärt „PC extrem langsam/startet ewig“.
+
 ## WinLiveStick 1.15 Beta und System-Service-Kit 2.05 Beta (Dezember 2026)
 
 Die ausführlichen Änderungen stehen in den `Patchnotes.txt` der beiden Programme.

@@ -3,6 +3,64 @@
 Versionsschema: Fehlerbehebungen/kleine Änderungen +0.01 (1.11, 1.12 …), neue Aufgaben/größere Änderungen = nächste
 Hauptversion (2.00, 3.00 …). Neueste Version oben.
 
+v2.10 (27.12.2026)
+------------------
+Bereinigung schont vorbereitete Windows-Upgrades
+- Fehlerbehebung: Die Bereinigung (auch in der Routine-Wartung) löschte $Windows.~BT und $Windows.~WS auch dann, wenn
+  darin ein fertig vorbereitetes Upgrade auf den Neustart wartete. Das Upgrade scheiterte danach. Die Ordner bleiben jetzt
+  erhalten, solange ein Setup läuft, ein Neustart aussteht oder sie in den letzten 30 Tagen benutzt wurden.
+
+v2.09 (22.12.2026)
+------------------
+CHKDSK und Ereignisprotokoll in allen Windows-Sprachen (gleich im Python-Kit V2.15)
+- CHKDSK: Auf fremdsprachigem Windows zeigt ein zweiter Prüflauf, ob gefundene Fehler schon behoben sind (bisher immer
+  Warnung). Muss offline repariert werden, erkennt das Kit das am Zustand des Laufwerks.
+- Ereignisprotokoll: NTFS-Selbstreparatur, Windows-Speicherdiagnose, Grafik-Hänger und Hardwarefehler am Netzwerkadapter
+  werden über Ereignisnummern und Datenfelder erkannt statt über übersetzte Texte.
+- Fehlerbehebung: Wiederholt abgestürzte Programme fehlten auch auf deutschem Windows im Kundenbericht, wenn Windows
+  „Fehlerhafter Anwendungsname“ schreibt.
+- Vom Virenschutz blockierte Wartungsschritte und „kein WinHTTP-Proxy“ werden ebenfalls in jeder Sprache erkannt.
+
+v2.08 (22.12.2026)
+------------------
+Alle Windows-Sprachen (gleich im Python-Kit V2.14)
+- Startprobleme analysieren: Das Protokoll der Windows-Startreparatur wird am Aufbau erkannt statt an deutschen/englischen
+  Beschriftungen, auch Datum/Uhrzeit je Schreibweise. Nicht auswertbare Protokolle werden so genannt statt „Ursache: keine“.
+- SFC: Ist die Meldung weder deutsch noch englisch, kommt das Ergebnis aus CBS.log. Beschädigte Systemdateien wurden auf
+  fremdsprachigem Windows bisher übersehen.
+- DISM läuft auf fremdsprachigem Windows mit englischer Ausgabe, damit „beschädigt/reparierbar“ erkannt wird.
+- Windows-Wiederherstellungsumgebung: wurde auf fremdsprachigem Windows fälschlich als deaktiviert gemeldet.
+
+v2.07 (22.12.2026)
+------------------
+Ergänzungen aus den Techniker-News vom 21.12.2026 (gleich im Python-Kit V2.12/2.13)
+- Kundenbericht: QR-Code mit der russischen Fassung wieder entfernt (mit dem Handy nicht lesbar); Bericht nur auf Deutsch.
+- Windows Update: Text zum bekannten Fehler 0x800f081f (KB5135566) aktualisiert – Microsoft führt ihn seit 16.12.2026 als
+  gemildert (automatische Reparatur über Windows Update). Empfehlung jetzt: Windows Update erneut ausführen, sonst
+  Einstellungen > System > Wiederherstellung > „Jetzt neu installieren“, erst danach Inplace-Upgrade per ISO.
+- SMART: Bekannte SSD-Firmwarefehler werden erkannt (Tabelle $script:KnownSsdFirmwareIssues). Erster Eintrag: Micron
+  5100/5200/5300/5400 (Dell KB 000464492) – ab 65.535 Betriebsstunden extrem langsam, obwohl SMART „gut“ zeigen kann.
+  Ab 60.000 h Hinweis, ab 65.535 h Empfehlung (Firmware prüfen bzw. SSD tauschen). Firmwarestand steht im Protokoll.
+- Systemdiagnose und Leistungsanalyse: Windows 11 ohne aktives TPM wird gemeldet, wenn das November-Update KB5132061
+  oder neuer installiert ist (bekanntes Microsoft-Problem: hohe CPU-Last durch svchost, langsame Anmeldung).
+- Systemdiagnose: Windows 11 im Legacy-BIOS-Modus bekommt einen Hinweis (künftige Windows-11-Versionen brauchen UEFI,
+  Microsoft 12.12.2026) mit den Schritten für mbr2gpt.
+
+v2.06 (19.12.2026)
+------------------
+Fehlerbehebungen (Anlass: Kundenlauf, übernommen ins Python-Kit 2.1)
+- Systemdiagnose, Grafik: Windows schreibt bei jedem Sendeversuch eines nicht gesendeten Fehlerberichts ein neues
+  Ereignis 1001 – aus wenigen alten Grafik-Hängern wurden so '49 Abstürze in 30 Tagen' (488 Ereignisse zu 49 Berichten,
+  der jüngste Grafik-Hänger vom 11.10.). Jeder Bericht zählt jetzt einmal (Get-LiveKernelReports), als Zeitpunkt gilt
+  das Datum im Dump-Namen (WATCHDOG-JJJJMMTT-HHMM.dmp). Abstürze vor der letzten Neuinstallation des Grafiktreibers
+  (Get-GpuDriverInstall, DEVPKEY_Device_InstallDate, z. B. nach DDU) werden nicht gewertet ('seitdem keine – beobachten').
+  Die Empfehlung nennt nur noch die tatsächlich gefundenen Codes statt immer '141/117/1A8'. 193/1B0 zählen weiterhin nicht.
+- Systemdiagnose / Startprobleme analysieren: Hat der Kunde im Wartungsprogramm 'Selbst ausgeschaltet' bestätigt (z. B.
+  weil ein Spiel hing; %LOCALAPPDATA%\Wartungsprogramm\selbst-ausgeschaltet.txt im Profil des Kunden), zählen
+  Abschaltungen ohne Bluescreen bis dahin nicht mehr als 'Einfrieren belegt' bzw. 'unerwartete Abschaltungen'.
+- Leistungsanalyse: Windows zählt auch Programme als Startbremse, die kurz nach dem Anmelden von Hand gestartet wurden
+  (z. B. ein Spiel über Steam). 'Aus dem Autostart nehmen' wird nur noch empfohlen, wenn das Programm aktiv im Autostart
+  steht (Test-InAutostart); sonst steht nur ein Hinweis im Protokoll.
 v2.05 (18.12.2026)
 ------------------
 Neu / geändert (übernommen aus dem Python-Kit 2.1)

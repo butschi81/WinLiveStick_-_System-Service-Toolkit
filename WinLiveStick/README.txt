@@ -1,4 +1,4 @@
-﻿WinLiveStick – PE-Anwendungspaket (Version 1.15 Beta)
+﻿WinLiveStick – PE-Anwendungspaket (Version 1.17 Beta)
 
 Versionszählung: Ab 08.12.2026 neu mit v1.0 (wie die öffentliche Ausgabe). Angaben wie 'ab 1.22' bzw. 'ab 2.28' in diesem
 Text beziehen sich auf die frühere interne Zählung (System-Service-Kit bis 1.37, WinLiveStick bis 2.28).
@@ -17,7 +17,7 @@ Prüfsummen: Beim Start vergleicht das Toolkit seine Skripte mit Pruefsummen.txt
   Ohne Pruefsummen.txt keine Prüfung. Schützt vor unvollständigen/beschädigten Kopien, nicht vor Absicht.
 
 Menüpunkte:
-- Startproblem analysieren (nur lesend): wertet SMART, freien Speicher, Windows-Startreparatur (SrtTrail), unvollständige
+- Startproblem analysieren (nur lesend): wertet SMART, SATA-Übertragungsfehler, Vollständigkeit der Windows-Registry, freien Speicher, Windows-Startreparatur (SrtTrail), unvollständige
   Update-Vorgänge, CBS.log, installierte kumulative Updates, Bluescreen-Abbilder (Minidump), System-Ereignisprotokoll
   und Startprotokoll (ntbtlog) aus, dazu Treiber: auslösender Treiber laut Bluescreen-Abbild (BlueScreenView),
   kurz vor dem Problem installierte bzw. fehlgeschlagene Treiber (setupapi.dev.log) und veränderte Treiberdateien; nennt Befunde mit Begründung und bietet die empfohlene Aufgabe direkt zum Start an.

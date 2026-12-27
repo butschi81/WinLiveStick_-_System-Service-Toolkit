@@ -3,6 +3,32 @@
 Versionsschema: Fehlerbehebungen/kleine Änderungen +0.01 (1.11, 1.12 …), neue Aufgaben/größere Änderungen = nächste
 Hauptversion (2.00, 3.00 …). Neueste Version oben.
 
+v1.17 (22.12.2026)
+------------------
+Anlass: Kunden-PC mit zerstörter Registry und zwei Windows-Sprachen (Deutsch/Niederländisch)
+- Neu: Startproblem analysieren und Offline-Windows reparieren prüfen die Windows-Registry (SYSTEM, SOFTWARE) auf fehlende
+  Kernbereiche – nur lesend, die Kundendatei wird nicht verändert. Ist sie zerstört, empfiehlt die Analyse zuerst
+  „Kundendaten sichern“ und nicht mehr „Offline-Windows reparieren“; die Reparatur fragt vorher nach (Standard: Nein).
+- Neu: SATA-Übertragungsfehler (CRC, ab 100) aller eingebauten Laufwerke werden gemeldet, mit Empfehlung „SATA-Kabel prüfen“.
+- Alle Windows-Sprachen: Das Protokoll der Windows-Startreparatur wird am Aufbau erkannt statt an deutschen/englischen
+  Beschriftungen (auch Datum/Uhrzeit je Schreibweise). Nicht auswertbare Protokolle werden so genannt statt „Ursache: keine“.
+  SrtTrail.txt/.log werden in den Protokollordner kopiert.
+- Installierte Sprachpakete werden erkannt, auch wenn DISM die Sprache nicht lesen kann.
+- Windows-Abbild in anderer Sprache ist als Reparaturquelle wählbar (Kennzeichen „andere Sprache“); repariert dann nur
+  sprachneutrale Dateien. Passende Abbilder stehen zuerst.
+- DISM/SFC: beschädigte Sprachdateien werden je Sprache gezählt. Betrifft der Rest nur unwichtige Sprachdateien, ist das ein
+  Hinweis statt eines Fehlers. DISM-Dateien wurden bisher doppelt gezählt, reparierte zählten mit.
+- Startdateien (BCDBoot): Startmeldungen in der Sprache des Kunden-Windows statt immer Deutsch.
+- Kundenbericht: Eine fehlgeschlagene Aufgabe stand als „Abgeschlossen mit Hinweis“, jetzt „Nicht erfolgreich“.
+
+v1.16 (22.12.2026)
+------------------
+Ergänzung aus den Techniker-News vom 21.12.2026
+- SMART-Prüfung: Bekannte SSD-Firmwarefehler werden erkannt (gleiche Tabelle wie System-Service-Kit). Erster Eintrag:
+  Micron 5100/5200/5300/5400 (Dell KB 000464492) – ab 65.535 Betriebsstunden extrem langsam, obwohl SMART „gut“ zeigen
+  kann; erklärt „PC extrem langsam/startet ewig“. Ab 65.535 h Zustand „Vorsicht“ mit Empfehlung (Daten sichern, Firmware
+  prüfen bzw. SSD tauschen), ab 60.000 h Hinweis. Steht auch im Bericht.
+
 v1.15 (17.12.2026)
 ------------------
 Fehlerbehebungen
