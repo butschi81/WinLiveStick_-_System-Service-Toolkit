@@ -13,7 +13,7 @@ $script:ProgressLogPath=$ProgressLogPath
 $script:QuestionDir=$QuestionDir
 $script:GuiPid=$GuiPid
 $script:QuestionCounter=0
-$script:ToolkitVersion='1.17 Beta'
+$script:ToolkitVersion='1.18 Beta'
 $script:SelectedWimRevision='';$script:SelectedWimLanguages=@();$script:OfflineLanguageCache=$null;$script:DiskCrcErrors=@()
 $script:RobocopyFailures=$null
 # Sitzungsdaten fuer den Abschlussbericht: im RAM (X:), gelten fuer den ganzen PE-Start (auch nach Neustart des Toolkits).
@@ -3271,7 +3271,7 @@ function Get-CrystalDiskInfoReport {
 # Bekannte SSD-Firmwarefehler (Modellname laut CrystalDiskInfo); gleiche Tabelle wie System-Service-Kit (Python KNOWN_SSD_FIRMWARE_ISSUES,
 # PowerShell $script:KnownSsdFirmwareIssues). Micron: Dell KB 000464492 (Techniker-News 21.12.2026) – ab 65.535 h extrem langsam.
 $script:KnownSsdFirmwareIssues=@(
-    [pscustomobject]@{Name='Micron 5100/5200/5300/5400';Model='(?i)micron.?5[1-4]00|^MTFDD[AV]K\d+T(BY|CB|CC|DC|DD|DN|DS|DT|GA|GB)\b';WarnHours=60000;LimitHours=65535;Note='Firmwarefehler (Dell KB 000464492): ab 65.535 Betriebsstunden extrem langsam, SMART kann unauffällig bleiben. Mindest-Firmware laut Dell: 5100 L013, 5200 F006; 5300/5400 noch ohne Lösung'}
+    [pscustomobject]@{Name='Micron 5100/5200/5300/5400';Model='(?i)micron.?5[1-4]00|^MTFDD[AV]K\d+T(BY|CB|CC|DC|DD|DN|DS|DT|GA|GB)\b';WarnHours=60000;LimitHours=65535;Note='Firmwarefehler (Dell KB 000464492, Cisco FN74426): ab 65.535 Betriebsstunden extrem langsam, SMART kann unauffällig bleiben. Aus- und Einschalten hilft nur vorübergehend (ca. 1 Stunde). Mindest-Firmware Dell: 5100 L013, 5200 F006, 5300/5400 noch ohne Lösung (Stand 12/2026); Cisco: 5300 D3MC001, 5400 D4CS003'}
 )
 $script:SsdFirmwareIssue=$null
 

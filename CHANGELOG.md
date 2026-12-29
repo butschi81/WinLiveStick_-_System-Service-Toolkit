@@ -1,5 +1,21 @@
 ﻿# Änderungen
 
+## WinLiveStick 1.18 Beta, System-Service-Kit 2.13 Beta und USB-Sync 2.14 (Dezember 2026)
+
+- System-Service-Kit: Fortschrittsbalken beim Sichern und Wiederherstellen der Benutzerdaten, mit Datenmenge, aktuellem Ordner und
+  geschätzter Restzeit. Meldet auch, wenn nichts mehr kopiert wird oder Windows-Updates nebenbei bremsen.
+- USB-Sync: Dateien mit gleichem Inhalt, aber anderem Datum werden nicht mehr neu kopiert.
+- USB-Sync: Sticks mit nur einer NTFS-Partition bekommen WinLiveStick und die Programme auf dieselbe Partition.
+- USB-Sync: „Abbrechen“ wirkt auch während der Prüfung; Ungeprüftes wird beim nächsten Abgleich nachgeprüft. Warnung, wenn bei gleicher
+  Versionsnummer Dateien auf dem Stick jünger sind.
+- WinLiveStick und System-Service-Kit: Hinweis zu Micron-SSDs mit Firmwarefehler aktualisiert. Cisco hat Firmware für 5300 (D3MC001)
+  und 5400 (D4CS003); „noch ohne Lösung“ gilt nur für Dell (Stand 12/2026). Aus- und Einschalten hilft nur vorübergehend (ca. 1 Stunde).
+- System-Service-Kit: Die Technikerschritte nennen diese Zeit als Fenster für die Datensicherung und warnen vor Firmware eines anderen
+  Geräteherstellers.
+- System-Service-Kit: Bei Windows 11 ohne aktives TPM wird zusätzlich das letzte Ergebnis der Aufgabe KeyPreGenTask gelesen. Typische
+  Fehler des Microsoft-Problems (0x80090010, 0x80090030) stehen als Beleg in der Empfehlung.
+- USB-Sync: weiteres Programm fest ausgeblendet.
+
 ## WinLiveStick 1.17 Beta, System-Service-Kit 2.10 Beta und USB-Sync 2.12 (Dezember 2026)
 
 - **Wichtig – System-Service-Kit:** Die Bereinigung löscht keine vorbereiteten Windows-Upgrades mehr. Bis Version 2.09 konnte sie

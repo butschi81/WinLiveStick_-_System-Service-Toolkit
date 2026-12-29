@@ -17,7 +17,7 @@
 $ErrorActionPreference = 'Stop'
 $script:LogPath = $LogPath
 # Versionsnummer des Kits (bei jeder Änderung erhöhen; Ordner auf dem Stick heißt 'System-Service-Kit V<Version>').
-$script:KitVersion = '2.10 Beta'
+$script:KitVersion = '2.13 Beta'
 $script:WorkerMode = [bool]$Worker
 $script:Utf8NoBom = [Text.UTF8Encoding]::new($false)
 $script:TaskIssues = New-Object 'System.Collections.Generic.List[string]'
@@ -471,7 +471,10 @@ function Invoke-NativeCommand {
         # Ohne neue Ausgabe: alle n Minuten Hinweis ins Protokoll (mit Windows-Wartungszustand); MaxSilentMinutes > 0 beendet das
         # Programm danach (nur für reine Prüfungen wie SFC /verifyonly). Rückgabe dann -2.
         [int]$SilenceHintMinutes = 3,
-        [int]$MaxSilentMinutes = 0
+        [int]$MaxSilentMinutes = 0,
+        # OnTick: etwa jede Sekunde, solange das Programm läuft; SilenceText: eigener Hinweis bei langer Stille (Minuten -> Text)
+        [scriptblock]$OnTick,
+        [scriptblock]$SilenceText
     )
 
     if (-not (Test-Path -LiteralPath $FilePath -PathType Leaf)) {
@@ -505,12 +508,15 @@ function Invoke-NativeCommand {
         $oemEncoding = Get-OemEncoding
         $silenceStart = Get-Date; $nextHint = $SilenceHintMinutes; $silentAbort = $false
         $readTask = $process.StandardOutput.ReadLineAsync()
+        $nextTick = [datetime]::MinValue
         while ($true) {
-            if (-not $readTask.Wait(15000)) {
+            if ($OnTick -and (Get-Date) -ge $nextTick) { & $OnTick $process; $nextTick = (Get-Date).AddSeconds(1) }
+            if (-not $readTask.Wait($(if ($OnTick) { 1000 } else { 15000 }))) {
                 $silent = ((Get-Date) - $silenceStart).TotalMinutes
                 if ($SilenceHintMinutes -gt 0 -and $silent -ge $nextHint) {
                     $busy = Get-ServicingBusyText
-                    Write-TaskLog ("{0} läuft seit {1:N0} Minuten ohne neue Ausgabe{2}" -f $Name, [Math]::Floor($silent), $(if ($busy) { ' – Windows ist beschäftigt: ' + $busy } else { ' – bitte warten' }))
+                    if ($SilenceText) { Write-TaskLog ((& $SilenceText ([int][Math]::Floor($silent))) + $(if ($busy) { ' Windows arbeitet nebenbei an Updates, das bremst (' + $busy + ').' } else { '' })) }
+                    else { Write-TaskLog ("{0} läuft seit {1:N0} Minuten ohne neue Ausgabe{2}" -f $Name, [Math]::Floor($silent), $(if ($busy) { ' – Windows ist beschäftigt: ' + $busy } else { ' – bitte warten' })) }
                     $nextHint += $SilenceHintMinutes
                 }
                 if ($MaxSilentMinutes -gt 0 -and $silent -ge $MaxSilentMinutes) {
@@ -908,7 +914,7 @@ $script:KnownSsdFirmwareIssues = @(
         Model      = '(?i)micron.?5[1-4]00|^MTFDD[AV]K\d+T(BY|CB|CC|DC|DD|DN|DS|DT|GA|GB)\b'
         WarnHours  = 60000
         LimitHours = 65535
-        Note       = 'Firmwarefehler (Dell KB 000464492): ab 65.535 Betriebsstunden extrem langsam, SMART kann unauffällig bleiben. Mindest-Firmware laut Dell: 5100 L013, 5200 F006; 5300/5400 noch ohne Lösung'
+        Note       = 'Firmwarefehler (Dell KB 000464492, Cisco FN74426): ab 65.535 Betriebsstunden extrem langsam, SMART kann unauffällig bleiben. Aus- und Einschalten hilft nur vorübergehend (ca. 1 Stunde). Mindest-Firmware Dell: 5100 L013, 5200 F006, 5300/5400 noch ohne Lösung (Stand 12/2026); Cisco: 5300 D3MC001, 5400 D4CS003'
     }
 )
 
@@ -1120,7 +1126,7 @@ function Get-KitSteps {
     # Schritt-für-Schritt-Anleitung für den Techniker zu einer Empfehlung.
     param([string]$Text)
     switch -Regex ($Text) {
-        'SSD mit bekanntem Firmwarefehler|erreicht bald die Grenze von 65.535 Stunden' { return @("Kit: 'Benutzerdaten sichern' auf ein externes Laufwerk.",'Firmware-Update beim Gerätehersteller suchen (Dell: Support-Seite mit Service-Tag, Dell KB 000464492; Mindest-Firmware 5100 L013, 5200 F006) bzw. Micron Storage Executive.','Gibt es keine Firmware (5300/5400) oder ist die Grenze schon erreicht: SSD tauschen und System klonen bzw. neu installieren.','Danach Kit: Systemdiagnose (SMART-Zeile mit Firmwarestand prüfen).') }
+        'SSD mit bekanntem Firmwarefehler|erreicht bald die Grenze von 65.535 Stunden' { return @('SSD schon langsam: PC ganz aus- und wieder einschalten, sie kann dann etwa 1 Stunde normal schnell sein – diese Zeit für die Datensicherung nutzen.',"Kit: 'Benutzerdaten sichern' auf ein externes Laufwerk.",'Firmware-Update beim Gerätehersteller suchen (Dell: Support-Seite mit Service-Tag, Dell KB 000464492; Mindest-Firmware 5100 L013, 5200 F006; Cisco: FN74426, 5300 D3MC001, 5400 D4CS003) bzw. Micron Storage Executive. Keine Firmware eines anderen Geräteherstellers aufspielen.','Gibt es für das Gerät keine Firmware (z. B. Dell mit 5300/5400) oder ist die Grenze schon erreicht: SSD tauschen und System klonen bzw. neu installieren.','Danach Kit: Systemdiagnose (SMART-Zeile mit Firmwarestand prüfen).') }
         'Windows 11 ohne aktives TPM' { return @('BIOS/UEFI öffnen (beim Start F2/Entf/F10), TPM einschalten: Intel „PTT“ bzw. AMD „fTPM“ (Security/Advanced/Trusted Computing).','Achtung BitLocker: nach dem Einschalten kann der Wiederherstellungsschlüssel abgefragt werden – vorher Schlüssel sichern bzw. BitLocker anhalten.','Unter Windows: tpm.msc zeigt „TPM ist einsatzbereit“; danach neu starten und CPU-Last (svchost.exe) im Task-Manager prüfen.','Hat das Gerät kein TPM: mit dem Kunden Aufrüstung (TPM-Modul) bzw. Ersatz besprechen.') }
         'Legacy-BIOS-Modus – künftige' { return @("Kit: 'Benutzerdaten sichern'.",'BitLocker anhalten (manage-bde -protectors -disable C:).','Eingabeaufforderung als Administrator: mbr2gpt /validate /allowFullOS, bei Erfolg mbr2gpt /convert /allowFullOS.','Neu starten, im BIOS auf UEFI umstellen (CSM/Legacy aus, ggf. Secure Boot ein); danach BitLocker fortsetzen und Kit: Systemdiagnose.') }
         'Netzwerk[^:]*: Hardwarefehler am Netzwerkadapter' { return @('Ereignisanzeige > Windows-Protokolle > System, Quelle WHEA-Logger, ID 17: Gerät (Bus/Gerät/Funktion, VEN/DEV) prüfen – steht auch im Kit-Protokoll.','Netzwerktreiber direkt vom Hersteller (Lenovo Vantage bzw. Realtek/Intel), BIOS und Chipsatztreiber aktualisieren.','PCIe-Energiesparen aus: Energieoptionen > Erweiterte Einstellungen > PCI Express > Verbindungszustand-Energieverwaltung = Aus; im Geräte-Manager beim Adapter Energiesparfunktionen (Energy Efficient Ethernet/Green Ethernet, "Computer kann das Gerät ausschalten") deaktivieren.','Gegenprobe mit anderer Verbindung (WLAN statt LAN oder USB-Netzwerkadapter). Läuft es damit stabil und die Fehler bleiben: Netzwerkkarte/Mainboard defekt -> Garantie/Service bzw. Steckkarte.') }
@@ -2243,6 +2249,123 @@ function Get-BrowserProfileMappings {
     )
 }
 
+# ---- Fortschrittsbalken beim Kopieren ----------------------------------------------------------
+# Der Worker schreibt "Prozent|Text" in eine kleine Datei unter TEMP, das Aufgabenfenster liest sie zweimal je Sekunde.
+# Robocopy meldet mit /NFL /NP selbst keinen Fortschritt: gemessen wird, wie viel der Prozess schon geschrieben hat.
+function Get-TaskProgressFile {
+    param([string]$Path)
+    if (-not $Path) { return $null }
+    return (Join-Path ([IO.Path]::GetTempPath()) ('SSK_{0}.fortschritt' -f [IO.Path]::GetFileNameWithoutExtension($Path)))
+}
+
+function Write-TaskProgress {
+    # Percent -1 = Dauer unbekannt (Balken läuft durch)
+    param([double]$Percent, [string]$Text)
+    $file = Get-TaskProgressFile $script:LogPath
+    if (-not $file) { return }
+    try { [IO.File]::WriteAllText($file, ('{0}|{1}' -f [int][Math]::Floor($Percent), $Text), [Text.UTF8Encoding]::new($false)) } catch {}
+}
+
+function Initialize-CopyHelper {
+    if ('SskCopy' -as [type]) { return $true }
+    try {
+        Add-Type -ErrorAction Stop -TypeDefinition @'
+using System; using System.Collections.Generic; using System.IO; using System.Linq; using System.Runtime.InteropServices; using System.Text.RegularExpressions;
+public static class SskCopy {
+    [StructLayout(LayoutKind.Sequential)] struct Io { public ulong ReadOps, WriteOps, OtherOps, ReadBytes, WriteBytes, OtherBytes; }
+    [DllImport("kernel32.dll")] static extern bool GetProcessIoCounters(IntPtr process, out Io counters);
+    public static long Written(IntPtr process) { Io c; return GetProcessIoCounters(process, out c) ? (long)c.WriteBytes : 0; }
+    static bool Any(string name, List<Regex> masks) { foreach (var m in masks) if (m.IsMatch(name)) return true; return false; }
+    static List<Regex> Masks(IEnumerable<string> m) { return (m ?? new string[0]).Where(x => !string.IsNullOrEmpty(x)).Select(x => new Regex("^" + Regex.Escape(x).Replace("\\*", ".*").Replace("\\?", ".") + "$", RegexOptions.IgnoreCase)).ToList(); }
+    // Datenmenge mit denselben Ausnahmen wie beim Kopieren; localOnly: ohne reine Online-Dateien der Cloud
+    public static long TreeSize(string source, string[] masks, string[] excludeDirs, string[] excludeFiles, bool localOnly) {
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "$RECYCLE.BIN", "System Volume Information" }; var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var d in excludeDirs ?? new string[0]) { if (string.IsNullOrEmpty(d)) continue; if (d.Contains("\\")) paths.Add(d.TrimEnd('\\')); else names.Add(d); }
+        var skip = Masks((excludeFiles ?? new string[0]).Concat(new[] { "desktop.ini", "thumbs.db" })); var want = Masks(masks);
+        long total = 0; var stack = new Stack<string>(); stack.Push(source);
+        while (stack.Count > 0) {
+            try {
+                foreach (var e in new DirectoryInfo(stack.Pop()).EnumerateFileSystemInfos()) {
+                    try {
+                        int a = (int)e.Attributes; var f = e as FileInfo;
+                        if (f == null) { if (!names.Contains(e.Name) && !paths.Contains(e.FullName) && (localOnly || (a & 0x400) == 0)) stack.Push(e.FullName); }
+                        else if (!(localOnly && (a & 0x441000) != 0) && !Any(e.Name, skip) && (want.Count == 0 || Any(e.Name, want))) total += f.Length;
+                    } catch (Exception) { }
+                }
+            } catch (Exception) { }
+        }
+        return total;
+    }
+}
+'@
+        return $true
+    } catch { return $false }
+}
+
+function Format-CopyAmount { param([double]$Bytes) if ($Bytes -ge 1GB) { return ('{0:N1} GB' -f ($Bytes / 1GB)) }; return ('{0:N0} MB' -f ($Bytes / 1MB)) }
+
+function Initialize-CopyPlan {
+    # Vorab die Datenmenge ermitteln. Jobs: @{ Path; Masks; ExcludeDirs; ExcludeFiles; LocalOnly }
+    param([object[]]$Jobs)
+    $script:CopyPlan = @{ Sizes = @{}; Total = [long]0; Done = [long]0; Current = [long]0; Size = [long]0; HintMark = [long]0; Label = ''; Started = (Get-Date); Shown = [datetime]::MinValue }
+    if (-not (Initialize-CopyHelper)) { return }
+    Write-TaskProgress -1 'Datenmenge wird ermittelt …'
+    foreach ($job in $Jobs) {
+        $key = ([string]$job.Path).TrimEnd('\').ToLowerInvariant()
+        if (-not $key -or $script:CopyPlan.Sizes.ContainsKey($key) -or -not (Test-Path -LiteralPath $job.Path -PathType Container)) { continue }
+        $size = [SskCopy]::TreeSize([string]$job.Path, [string[]]@($job.Masks), [string[]]@($job.ExcludeDirs), [string[]]@($job.ExcludeFiles), [bool]$job.LocalOnly)
+        $script:CopyPlan.Sizes[$key] = $size; $script:CopyPlan.Total += $size
+    }
+    $script:CopyPlan.Started = Get-Date
+    Show-CopyProgress -Force
+}
+
+function Show-CopyProgress {
+    param([switch]$Force)
+    $p = $script:CopyPlan
+    if (-not $p -or -not $p.Total) { return }
+    $now = Get-Date
+    if (-not $Force -and ($now - $p.Shown).TotalSeconds -lt 0.5) { return }
+    $p.Shown = $now
+    $ready = [Math]::Min([double]($p.Done + $p.Current), [double]$p.Total)
+    $text = '{0} von {1}' -f (Format-CopyAmount $ready), (Format-CopyAmount $p.Total)
+    if ($p.Label) { $text += '  ·  ' + $p.Label }
+    $spent = ($now - $p.Started).TotalSeconds
+    if ($spent -ge 20 -and $ready -ge $p.Total * 0.02 -and $ready -lt $p.Total) {
+        $minutes = $spent / $ready * ($p.Total - $ready) / 60
+        $text += if ($minutes -lt 1) { '  ·  noch unter 1 Minute' } else { '  ·  noch etwa {0:N0} Min.' -f $minutes }
+    }
+    # 100 % erst am Ende der Aufgabe: danach folgen noch Treiber und das Zählen
+    Write-TaskProgress ([Math]::Min(99, 100 * $ready / $p.Total)) $text
+}
+
+function Start-CopyStep {
+    param([string]$Source, [string]$Label)
+    $p = $script:CopyPlan
+    if (-not $p) { return }
+    $p.Label = $Label; $p.Current = [long]0; $p.HintMark = $p.Done; $p.Size = [long]0
+    $key = $Source.TrimEnd('\').ToLowerInvariant()
+    if ($p.Sizes.ContainsKey($key)) { $p.Size = $p.Sizes[$key] }
+    Show-CopyProgress -Force
+}
+
+function Complete-CopyStep {
+    $p = $script:CopyPlan
+    if (-not $p) { return }
+    $p.Done += $p.Size; $p.Current = [long]0
+    Show-CopyProgress -Force
+}
+
+function Get-CopySilenceText {
+    param([int]$Minutes)
+    $p = $script:CopyPlan
+    if (-not $p -or -not $p.Total) { return 'Kopieren läuft weiter.' }
+    $ready = $p.Done + $p.Current; $moved = $ready -gt $p.HintMark; $p.HintMark = $ready
+    $amount = '{0} von {1}' -f (Format-CopyAmount ([Math]::Min([double]$ready, [double]$p.Total))), (Format-CopyAmount $p.Total)
+    if ($moved) { return "Kopieren läuft weiter: $amount." }
+    return ('Seit mindestens {0} Minuten wurde nichts mehr kopiert: {1} – bitte weiter warten.' -f [Math]::Min($Minutes, 3), $amount)
+}
+
 function Invoke-Robocopy {
     param(
         [Parameter(Mandatory=$true)][string]$Source,
@@ -2275,7 +2398,10 @@ function Invoke-Robocopy {
             if ($match.Success) { [void]$script:CopyFailures.Add([pscustomobject]@{ Code=$match.Groups[1].Value; Path=$match.Groups[2].Value }) }
         }
     }
-    $code = Invoke-NativeCommand (Get-WindowsToolPath 'robocopy.exe') $arguments 'Robocopy' -SuccessCodes (0..7) -OnLine $onLine
+    $onTick = { param($process) if ($script:CopyPlan -and $script:CopyPlan.Total) { try { $script:CopyPlan.Current = [Math]::Min([long]$script:CopyPlan.Size, [SskCopy]::Written($process.Handle)) } catch {}; Show-CopyProgress } }
+    Start-CopyStep -Source $Source -Label ('{0}\{1}' -f (Split-Path -Leaf (Split-Path -Parent $Destination)), (Split-Path -Leaf $Destination))
+    $code = Invoke-NativeCommand (Get-WindowsToolPath 'robocopy.exe') $arguments 'Robocopy' -SuccessCodes (0..7) -OnLine $onLine -OnTick $onTick -SilenceText { param($minutes) Get-CopySilenceText $minutes }
+    Complete-CopyStep
     return ($code -lt 8)
 }
 
@@ -2358,6 +2484,7 @@ function Copy-LocalCloudFiles {
     $exclude = @($ExcludeDirs | Where-Object { $_ } | ForEach-Object { $i = Get-Item -LiteralPath $_ -Force -ErrorAction SilentlyContinue; if ($i) { $i.FullName.TrimEnd('\') } else { $_.TrimEnd('\') } })
     $stack = New-Object 'System.Collections.Generic.Stack[object]'
     $stack.Push(@($Source.TrimEnd('\'), $Destination.TrimEnd('\'), 0))
+    Start-CopyStep -Source $Source -Label ('Cloud\{0}' -f (Split-Path -Leaf $Source.TrimEnd('\')))
     while ($stack.Count) {
         $current = $stack.Pop(); $srcDir = $current[0]; $dstDir = $current[1]; $depth = $current[2]
         try { $entries = @([IO.DirectoryInfo]::new($srcDir).EnumerateFileSystemInfos()) }
@@ -2379,9 +2506,11 @@ function Copy-LocalCloudFiles {
                 [IO.File]::Copy($entry.FullName, $target, $true)
                 [IO.File]::SetLastWriteTimeUtc($target, $entry.LastWriteTimeUtc)
                 $stats.Copied++; $stats.Bytes += ([IO.FileInfo]$entry).Length
+                if ($script:CopyPlan) { $script:CopyPlan.Current = [Math]::Min([long]$script:CopyPlan.Size, [long]$stats.Bytes); Show-CopyProgress }
             } catch { $stats.Failed++; [void]$script:CopyFailures.Add([pscustomobject]@{ Code = 'Kopie'; Path = $entry.FullName }) }
         }
     }
+    Complete-CopyStep
     return $stats
 }
 
@@ -2988,7 +3117,18 @@ function Invoke-Windows11TpmCheck {
         else { $late = @($fixes | Where-Object { $_.InstalledOn -is [datetime] -and $_.InstalledOn -ge [datetime]'2026-11-10' } | Sort-Object InstalledOn | Select-Object -Last 1); if ($late.Count) { $proof = '{0} vom {1:dd.MM.yyyy}' -f $late[0].HotFixID, $late[0].InstalledOn } }
     } catch {}
     Write-TaskLog ('Windows 11 – KEIN TPM aktiv; November-Update (KB5132061) oder neuer: {0}' -f $(if ($proof) { 'ja (' + $proof + ')' } else { 'nein/unbekannt' }))
-    if ($Recommend -and $proof) { & $Recommend 3 'Windows 11 ohne aktives TPM – bekanntes Microsoft-Problem seit dem November-Update KB5132061 (von Microsoft am 15.12.2026 bestätigt): hohe CPU-Last durch svchost.exe, langsame Anmeldung, Hänger. TPM im BIOS einschalten (Intel PTT bzw. AMD fTPM); hat das Gerät keins, mit dem Kunden Aufrüstung/Ersatz besprechen.' }
+    # Beleg (Techniker-News 28.12.2026): Aufgabe KeyPreGenTask scheitert mit 0x80090010 / 0x80090030 (sprachunabhängig über Get-ScheduledTaskInfo)
+    $kpCode = ''; $kpRun = ''
+    try {
+        $kp = Get-ScheduledTask -TaskName 'KeyPreGenTask' -ErrorAction Stop | Select-Object -First 1 | Get-ScheduledTaskInfo -ErrorAction Stop
+        if ($kp) { $kpCode = '0x{0:X8}' -f ([uint32]$kp.LastTaskResult); if ($kp.LastRunTime -is [datetime] -and $kp.LastRunTime.Year -gt 2000) { $kpRun = $kp.LastRunTime.ToString('dd.MM.yyyy HH:mm') } }
+    } catch {}
+    $kpHit = $kpCode -in @('0x80090010', '0x80090030')
+    if ($kpCode) { Write-TaskLog ('Windows 11 – Aufgabe KeyPreGenTask: letztes Ergebnis {0}{1}{2}.' -f $kpCode, $(if ($kpRun) { ' am ' + $kpRun } else { '' }), $(if ($kpHit) { ' – typischer Fehler des TPM-Problems seit KB5132061' } else { '' })) }
+    if ($Recommend -and ($proof -or $kpHit)) {
+        $kpText = if ($kpHit) { ' Beleg: die Aufgabe KeyPreGenTask scheitert mit {0}.' -f $kpCode } else { '' }
+        & $Recommend 3 ('Windows 11 ohne aktives TPM – bekanntes Microsoft-Problem seit dem November-Update KB5132061 (von Microsoft am 15.12.2026 bestätigt): hohe CPU-Last durch svchost.exe, langsame Anmeldung, Hänger.' + $kpText + ' TPM im BIOS einschalten (Intel PTT bzw. AMD fTPM); hat das Gerät keins, mit dem Kunden Aufrüstung/Ersatz besprechen.')
+    }
 }
 
 function Invoke-LegacyBiosWindows11Check {
@@ -3323,10 +3463,10 @@ function Invoke-BackupUserData {
     $copyCount = 0
     $profileExcludeFiles = @('NTUSER.DAT*','ntuser.ini','UsrClass.dat*')
 
+    # Vorab alle Profile lesen und die Datenmenge für den Fortschrittsbalken ermitteln (dieselben Ordner wie unten beim Kopieren).
+    Write-TaskProgress -1 'Benutzerprofile werden gelesen …'
+    $profileInfo = @{}; $jobs = @()
     foreach ($profile in $profilesFound) {
-        Write-TaskLog ">>> Benutzerprofil: $($profile.Name)"
-        $profileBackup = Join-Path $backupRoot $profile.Name
-        New-Item -ItemType Directory -Path $profileBackup -Force | Out-Null
         $cloudFolders = @(Get-ProfileCloudFolders -ProfilePath $profile.FullName)
 
         # Verschobene Ordner (z. B. Dokumente auf D:\ oder per OneDrive-Ordnersicherung) vorher ermitteln:
@@ -3342,6 +3482,28 @@ function Invoke-BackupUserData {
             if ($resolved -ieq (Join-Path $profile.FullName $item.Default).TrimEnd('\') -or $resolved -ieq $profile.FullName.TrimEnd('\')) { continue }
             $redirected += [pscustomobject]@{ Item = $item; Path = $resolved }
         }
+        $profileInfo[$profile.FullName] = @{ Clouds = $cloudFolders; Sid = $sid; Redirected = $redirected }
+        foreach ($item in $script:ShellFolderMap) {
+            $source = Join-Path $profile.FullName $item.Default
+            $jobs += @{ Path = $source; ExcludeFiles = $profileExcludeFiles; ExcludeDirs = @($redirected | Where-Object { $_.Item.Name -ne $item.Name -and $_.Path.TrimEnd('\') -ine $source.TrimEnd('\') -and (Test-PathInside -Path $_.Path -Parent $source) } | ForEach-Object { $_.Path }) }
+        }
+        foreach ($entry in $redirected) { $jobs += @{ Path = $entry.Path; LocalOnly = [bool]@($cloudFolders | Where-Object { Test-PathInside -Path $entry.Path -Parent $_.Path }).Count } }
+        foreach ($cloud in $cloudFolders) { $jobs += @{ Path = $cloud.Path; LocalOnly = $true; ExcludeDirs = @($redirected | Where-Object { Test-PathInside -Path $_.Path -Parent $cloud.Path } | ForEach-Object { $_.Path }) } }
+        foreach ($dir in (Get-ProfileExtraItems -ProfilePath $profile.FullName -SkipPaths (@($redirected | ForEach-Object { $_.Path }) + @($cloudFolders | ForEach-Object { $_.Path }))).Folders) { $jobs += @{ Path = $dir.FullName } }
+        if ($Profiles) {
+            foreach ($mapping in Get-BrowserProfileMappings) { $jobs += @{ Path = (Join-Path $profile.FullName (Join-Path ('AppData\' + $mapping.Base) $mapping.SubPath)); ExcludeDirs = $script:BrowserCacheDirs } }
+            $jobs += @{ Path = (Join-Path $profile.FullName 'AppData\Roaming\Thunderbird'); ExcludeDirs = $script:BrowserCacheDirs }
+            $jobs += @{ Path = (Join-Path $profile.FullName 'AppData\Local\Microsoft\Outlook'); Masks = @('*.pst') }
+        }
+    }
+    Initialize-CopyPlan -Jobs $jobs
+    if ($script:CopyPlan.Total) { Write-TaskLog ('Zu sichern: etwa {0}; auf dem Ziel frei: {1}' -f (Format-CopyAmount $script:CopyPlan.Total), $(try { Format-CopyAmount ([IO.DriveInfo]::new($rootPath).AvailableFreeSpace) } catch { 'unbekannt' })) }
+
+    foreach ($profile in $profilesFound) {
+        Write-TaskLog ">>> Benutzerprofil: $($profile.Name)"
+        $profileBackup = Join-Path $backupRoot $profile.Name
+        New-Item -ItemType Directory -Path $profileBackup -Force | Out-Null
+        $cloudFolders = $profileInfo[$profile.FullName].Clouds; $sid = $profileInfo[$profile.FullName].Sid; $redirected = $profileInfo[$profile.FullName].Redirected
 
         foreach ($item in $script:ShellFolderMap) {
             $source = Join-Path $profile.FullName $item.Default
@@ -3429,7 +3591,8 @@ function Invoke-BackupUserData {
     }
 
     if ($copyCount -eq 0) { Add-TaskIssue 'Es wurden keine bekannten Benutzerordner zum Sichern gefunden.' }
-    if ($Drivers) { Export-CustomerDrivers -WindowsRoot $windowsRoot -BackupRoot $backupRoot }
+    if ($Drivers) { Write-TaskProgress -1 'Treiber werden gesichert (meist 1 bis 3 Minuten) …'; Export-CustomerDrivers -WindowsRoot $windowsRoot -BackupRoot $backupRoot }
+    Write-TaskProgress -1 'Sicherung wird nachgezählt …'
     Save-CopyFailureList -TargetFolder $backupRoot -FileName 'Backup_Fehlerliste.txt'
     try {
         $files = @(Get-ChildItem -LiteralPath $backupRoot -Recurse -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'Backup_Fehlerliste.txt' })
@@ -3557,6 +3720,16 @@ function Invoke-RestoreUserData {
     $script:CopyFailures = New-Object 'System.Collections.Generic.List[object]'
     $restored = 0
     $duplicates = Get-NestedExternDuplicates -BackupRoot $BackupRoot
+    $jobs = @()
+    foreach ($item in $script:ShellFolderMap) {
+        $jobs += @{ Path = (Join-Path $BackupRoot $item.Name); ExcludeDirs = @(if ($duplicates.ContainsKey($item.Name)) { $duplicates[$item.Name] | ForEach-Object { $_.Path } }) }
+        $jobs += @{ Path = (Join-Path $BackupRoot ($item.Name + '_Extern')) }
+    }
+    foreach ($group in @('_Weitere_Ordner') + $(if ($OneDrive) { 'Cloud','OneDrive' }) + $(if ($Profiles) { '_Browser_Profile','Browserprofile','_Mail_Profile' })) {
+        if ($group -and (Test-Path -LiteralPath (Join-Path $BackupRoot $group) -PathType Container)) { foreach ($dir in @(Get-ChildItem -LiteralPath (Join-Path $BackupRoot $group) -Directory -Force -ErrorAction SilentlyContinue)) { $jobs += @{ Path = $dir.FullName } } }
+    }
+    $jobs += @{ Path = (Join-Path $BackupRoot '_Weitere_Dateien') }
+    Initialize-CopyPlan -Jobs $jobs
     foreach ($driverDir in @((Join-Path $BackupRoot '_Treiber'), (Join-Path (Split-Path -Parent $BackupRoot.TrimEnd('\')) '_Treiber'))) {
         if (Test-Path -LiteralPath (Join-Path $driverDir 'LIESMICH.txt')) { Write-TaskLog ("Hinweis: Die Sicherung enthält Treiber ({0}). Nur auf demselben Gerät nach einer Neuinstallation verwenden: pnputil /add-driver *.inf /subdirs /install (siehe LIESMICH.txt)." -f $driverDir); break }
     }
@@ -7408,7 +7581,8 @@ function Invoke-TwBarPaint {
     $trackPath=New-RoundedPath -Rect ([Drawing.RectangleF]::new(0.5,0.5,[float]($w-1),[float]($h-1))) -Radius ([float](($h-1)/2))
     $track=[Drawing.SolidBrush]::new((Get-TwColor '#E2EAF3')); try{$Graphics.FillPath($track,$trackPath)}finally{$track.Dispose()}
     $tw=$script:Tw
-    if($tw.State -eq 'run'){$segment=$w*0.28; $x=[float](($w+$segment)*$tw.Phase-$segment); $fillWidth=[float]$segment; $hex=@('#7DCBFF','#2F8FF0','#1F74DA','#3A92F0')}
+    if($tw.State -eq 'run' -and $null -ne $tw.Percent -and $tw.Percent -ge 0){$x=[float]0; $fillWidth=[float][Math]::Max($h,$w*$tw.Percent/100); $hex=@('#7DCBFF','#2F8FF0','#1F74DA','#3A92F0')}
+    elseif($tw.State -eq 'run'){$segment=$w*0.28; $x=[float](($w+$segment)*$tw.Phase-$segment); $fillWidth=[float]$segment; $hex=@('#7DCBFF','#2F8FF0','#1F74DA','#3A92F0')}
     else{$x=[float]0; $fillWidth=$w; $hex=if($tw.Failed){@('#FF9C8F','#E0574B','#C8372D','#D9483D')}else{@('#8DF5B4','#2FC46E','#1FA85A','#2BBB68')}}
     if($fillWidth -ge $h){
         $rect=[Drawing.RectangleF]::new([float]($x+0.5),0.5,[float]($fillWidth-1),[float]($h-1))
@@ -7419,6 +7593,19 @@ function Invoke-TwBarPaint {
         try{$Graphics.SetClip($trackPath);$Graphics.FillPath($brush,$path);$Graphics.ResetClip()}finally{$brush.Dispose();$path.Dispose()}
     }
     $trackPath.Dispose()
+}
+function Update-TwProgress {
+    # Fortschritt des Workers (Datensicherung, Wiederherstellung) in Balken und Statuszeile übernehmen
+    $tw=$script:Tw
+    if(-not $tw -or $tw.State -ne 'run' -or $tw.Sequence -or -not $tw.RunStatus -or $tw.RunStatus.IsDisposed){return}
+    $file=Get-TaskProgressFile $script:CurrentLogPath
+    if(-not $file -or -not [IO.File]::Exists($file)){return}
+    try{$parts=[IO.File]::ReadAllText($file,[Text.Encoding]::UTF8) -split '\|',2}catch{return}   # wird gerade geschrieben
+    $percent=0
+    if($parts.Count -ne 2 -or -not [int]::TryParse($parts[0],[ref]$percent)){return}
+    $tw.Percent=if($percent -ge 0){[Math]::Min(100,$percent)}else{$null}
+    $text=if($percent -ge 0){'{0} %  ·  {1}' -f $percent,$parts[1]}else{$parts[1]}
+    if($tw.RunStatus.Text -ne $text){$tw.RunStatus.Text=$text; $tw.Bar.Invalidate()}
 }
 function Get-TwLineColor {
     param([string]$Line)
@@ -7454,7 +7641,7 @@ function Show-TwRunView {
 }
 function Start-TwRun {
     $tw=$script:Tw
-    $tw.State='run'; $tw.RunStarted=Get-Date; $tw.RunSub='läuft'; $tw.Failed=$false
+    $tw.State='run'; $tw.RunStarted=Get-Date; $tw.RunSub='läuft'; $tw.Failed=$false; $tw.Percent=$null
     $tw.TitleLabel.Text=if($tw.Def.Launch){'Wird geöffnet …'}else{'Aufgabe läuft'}; $tw.TitleLabel.ForeColor=Get-TwColor 'Text'; $tw.ErrorLabel.Text=''
     Set-TwPageText $(if($tw.Def.Launch){''}else{'Das Fenster darf ausgeblendet werden – die Aufgabe läuft weiter. Ein Klick auf die Statuszeile im Hauptfenster holt es zurück.'})
     Show-TwRunView -Status ('Läuft: {0}' -f $tw.Task.Label)
@@ -8655,8 +8842,9 @@ function Show-Manager {
     })
     $script:LogTimer=[Windows.Forms.Timer]::new(); $script:LogTimer.Interval=500
     $script:LogTimer.Add_Tick({
-        Add-ProgressText (Read-LogIncrement)
+        Add-ProgressText (Read-LogIncrement); Update-TwProgress
         if ($script:CurrentWorker -and $script:CurrentWorker.HasExited) {
+            try{[IO.File]::Delete((Get-TaskProgressFile $script:CurrentLogPath))}catch{}
             Add-ProgressText (Read-LogIncrement)
             $exitCode=$script:CurrentWorker.ExitCode
             # 0 = ohne Befund, 2 = abgeschlossen mit Warnungen (z. B. Robocopy-, DISM- oder SMART-Befunde), sonst Fehler.

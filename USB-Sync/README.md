@@ -27,11 +27,12 @@ wird nichts kopiert und der Grund steht auf der Stick-Karte.
 | Lokales Ziel (PC) | Ordner (optional neuester Versionsordner) -> Ordner am PC, einmal je Abgleich, auch ohne Stick |
 
 **Partition je Aufgabe** (`tasks/partition.py`): Stick-Aufgaben laufen auf jeder angehakten Partition oder nur auf der
-Partition, auf der ein Erkennungsordner liegt (z. B. `Programs\WinLiveStick` = PE, `TOOLS Sicherung nicht löschen!!!` = Daten).
+Partition, auf der ein Erkennungsordner liegt (z. B. `Programs\WinLiveStick` = PE, `TOOLS` = Daten).
 Fehlt der Ordner überall: Stick auslassen oder Partition mit dem meisten freien Platz (ohne Partitionen, die den
-Erkennungsordner einer anderen Aufgabe tragen).
+Erkennungsordner einer anderen Aufgabe tragen). Hat der Stick nur eine Partition und ist sie NTFS, wird in diesem Fall sie benutzt.
 
-Neue Dateien werden kopiert, geänderte überschrieben. **Veraltete Toolkit-Dateien** (in einer neuen Version entfallen) werden
+Neue Dateien werden kopiert, geänderte überschrieben. Bei gleicher Größe und anderem Datum entscheidet der Inhalt; ist er gleich,
+wird nur das Datum angepasst. **Veraltete Toolkit-Dateien** (in einer neuen Version entfallen) werden
 entfernt, damit sich nichts ansammelt – aber nur, wenn USB-Sync sie selbst dorthin kopiert hat und sie auf dem Ziel unverändert
 sind. Dafür liegt im Zielordner die versteckte Datei `.usbsync-manifest.json`.
 

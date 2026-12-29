@@ -3,6 +3,11 @@
 Versionsschema: Fehlerbehebungen/kleine Änderungen +0.01 (1.11, 1.12 …), neue Aufgaben/größere Änderungen = nächste
 Hauptversion (2.00, 3.00 …). Neueste Version oben.
 
+v1.18 (28.12.2026)
+------------------
+- Micron-SSDs mit Firmwarefehler: Hinweis aktualisiert. Cisco hat Firmware für 5300 (D3MC001) und 5400 (D4CS003); „noch ohne
+  Lösung“ gilt nur für Dell (Stand 12/2026). Neu: Aus- und Einschalten hilft nur vorübergehend (ca. 1 Stunde).
+
 v1.17 (22.12.2026)
 ------------------
 Anlass: Kunden-PC mit zerstörter Registry und zwei Windows-Sprachen (Deutsch/Niederländisch)

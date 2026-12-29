@@ -3,6 +3,28 @@
 Versionsschema: Fehlerbehebungen/kleine Änderungen +0.01 (1.11, 1.12 …), neue Aufgaben/größere Änderungen = nächste
 Hauptversion (2.00, 3.00 …). Neueste Version oben.
 
+v2.13 (29.12.2026)
+------------------
+Fortschrittsbalken bei der Datensicherung (gleich im Python-Kit V2.19)
+- Neu: Fortschrittsbalken beim Sichern und Wiederherstellen der Benutzerdaten, mit Datenmenge, aktuellem Ordner und
+  geschätzter Restzeit. Vorher wird kurz ermittelt, wie viel zu kopieren ist; das steht mit dem freien Platz im Protokoll.
+- Der Hinweis nach drei Minuten Stille ist jetzt verständlich („Kopieren läuft weiter: 3,2 GB von 12,4 GB“). Er meldet auch,
+  wenn wirklich nichts mehr kopiert wird oder Windows-Updates nebenbei bremsen.
+
+v2.12 (28.12.2026)
+------------------
+TPM-Problem seit KB5132061: zusätzlicher Beleg (gleich im Python-Kit V2.18)
+- Windows 11 ohne aktives TPM: Das Kit liest das letzte Ergebnis der geplanten Aufgabe KeyPreGenTask. Scheitert sie mit
+  0x80090010 oder 0x80090030 (typisch für das Microsoft-Problem), steht das im Protokoll und als Beleg in der Empfehlung.
+  Die Empfehlung kommt dann auch, wenn das November-Update nicht eindeutig erkannt wurde.
+
+v2.11 (28.12.2026)
+------------------
+Micron-SSDs mit Firmwarefehler: Hinweis aktualisiert (gleich im Python-Kit V2.17 und im WinLiveStick 1.18)
+- Neu genannt: Cisco hat Firmware für 5300 (D3MC001) und 5400 (D4CS003); „noch ohne Lösung“ gilt nur für Dell (Stand 12/2026).
+- Neu: Aus- und Einschalten hilft nur vorübergehend (ca. 1 Stunde) – in den Technikerschritten als Zeitfenster für die
+  Datensicherung. Hinweis, keine Firmware eines anderen Geräteherstellers aufzuspielen.
+
 v2.10 (27.12.2026)
 ------------------
 Bereinigung schont vorbereitete Windows-Upgrades

@@ -1,5 +1,18 @@
 USB-Sync - Patchnotes
 
+V2.14 (29.12.2026)  Nur Geändertes kopieren, Sticks mit einer NTFS-Partition
+  - Dateien mit gleicher Größe, aber anderem Datum werden jetzt verglichen. Ist der Inhalt gleich, wird nur das Datum
+    angepasst statt neu kopiert. Das spart viel Zeit, wenn die Dateien im Ordner nur neu heruntergeladen wurden.
+  - Hat ein Stick nur eine Partition und ist sie NTFS, kommen die Programme dort in den Ablageordner (z. B. TOOLS), auch
+    wenn darauf schon WinLiveStick liegt. Gilt für Aufgaben mit "Partition mit dem meisten freien Platz nehmen".
+  - "Abbrechen" wirkt auch mitten in der Prüfung einer großen Datei. Was nach einem Abbruch oder Abziehen noch nicht
+    geprüft war, wird beim nächsten Abgleich nachgeprüft.
+  - Programmsammlung: Warnung "Stick neuer · Dateien", wenn bei gleicher Versionsnummer Dateien auf dem Stick jünger sind
+    als im Ordner. Sie werden erst nach Rückfrage ersetzt.
+
+V2.13 (28.12.2026)  Ranglisten ausgeblendet
+  - Das Programm "Ranglisten" aus "Fertige Programme" wird nie angezeigt und nie auf den Stick kopiert.
+
 V2.12 (27.12.2026)  Persönliche Angaben entfernt
   - PC-Namen und persönliche Pfade aus Beschreibungen im Programm und aus den Patchnotes entfernt. Keine Änderung an
     den Funktionen.

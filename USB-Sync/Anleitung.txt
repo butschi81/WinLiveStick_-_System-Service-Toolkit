@@ -37,6 +37,8 @@ Was bedeuten die Anzeigen auf einem Stick?
   Aktualisierung nötig      Es gibt Neues – Abgleich starten.
   Stick hat neuere Version  Auf dem Stick liegt eine NEUERE Version als auf dem PC.
                             Der Stick ist deshalb nicht angehakt (Schutz).
+  Stick neuer · Dateien     Gleiche Versionsnummer, aber Dateien auf dem Stick sind
+                            jünger als im Ordner. Ersetzt wird nur nach Rückfrage.
   Problem – siehe unten     z. B. zu wenig Platz. Es wird nichts kopiert.
   nicht nutzbar             Stick ist nicht formatiert. In Windows formatieren
                             (Rechtsklick auf das Laufwerk -> Formatieren, exFAT
@@ -62,6 +64,8 @@ Stick mit mehreren Partitionen (z. B. PE + Daten)
     Toolkits (Ablage)  -> TOOLS
   Bei neuen, leeren Sticks für die Ablage "Partition mit dem meisten freien
   Platz nehmen" wählen (die PE-Partition wird dabei nie genommen).
+  Ausnahme: Hat der Stick nur eine Partition und ist sie NTFS, kommt alles auf
+  diese eine Partition.
   Jede Partition bekommt dann nur ihre Aufgaben.
 
 Stick vergessen
