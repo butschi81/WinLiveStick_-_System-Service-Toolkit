@@ -1,4 +1,4 @@
-﻿System-Service-Kit – Wartung im laufenden Windows (Online-Gegenstück zu WinLiveStick) (Version 2.13 Beta)
+﻿System-Service-Kit – Wartung im laufenden Windows (Online-Gegenstück zu WinLiveStick) (Version 2.15 Beta)
 
 Versionszählung: Ab 08.12.2026 neu mit v1.0 (wie die öffentliche Ausgabe). Angaben wie 'ab 1.22' bzw. 'ab 2.28' in diesem
 Text beziehen sich auf die frühere interne Zählung (System-Service-Kit bis 1.37, WinLiveStick bis 2.28).
@@ -74,6 +74,9 @@ Menüpunkte
 - Links unten "Computerschutz / Wiederherstellungspunkt": prüft, ob der Computerschutz für C: aktiv ist; wenn nicht, Rückfrage
   zum Einschalten (Speicherbelegung max. 2 %), danach Rückfrage, ob ein Wiederherstellungspunkt "RECOVERY" angelegt werden soll.
 - Links unten "Systemwiederherstellung (Windows)": startet die Windows-Systemwiederherstellung (rstrui), sofern Punkte vorhanden sind.
+- Was wurde zuletzt geändert? (ab 2.15, nur lesend): Programme, Windows-Updates, Treiber, Dienste und Neustarts der letzten 7 Tage,
+  nach Tagen geordnet.
+- Programmstart aufzeichnen (ab 2.15, Karte Tools, nur lesend): misst eine Minute mit, während das Problemprogramm gestartet wird.
 - Leistungsanalyse (nur lesend): sucht die typischen Bremsen langsamer Geräte – HDD statt SSD, zu wenig RAM, Startdauer und
   namentliche Startbremsen laut Windows (Diagnostics-Performance), Autostart, CPU-Last über 5 s und Drosselung durch die
   Firmware (Ereignis 37), Energiesparplan, mehrere aktive Virenscanner, voller Speicher, fehlender Neustart (Schnellstart),

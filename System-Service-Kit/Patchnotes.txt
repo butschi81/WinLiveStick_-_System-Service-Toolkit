@@ -3,6 +3,25 @@
 Versionsschema: Fehlerbehebungen/kleine Änderungen +0.01 (1.11, 1.12 …), neue Aufgaben/größere Änderungen = nächste
 Hauptversion (2.00, 3.00 …). Neueste Version oben.
 
+v2.15 (30.12.2026)
+------------------
+Benutzerprofile, letzte Änderungen, Programmstart aufzeichnen (gleich im Python-Kit V2.2)
+- Neu: Systemdiagnose und Startanalyse prüfen die Benutzerprofile. Gemeldet werden beschädigte Profile und Anmeldungen mit einem
+  temporären Profil. Temporäre Profile der Windows-Hilfskonten (Font Driver Host, UMFD) sind harmlos und zählen nicht.
+- Neu: „Was wurde zuletzt geändert?“ zeigt nach Tagen geordnet Programme, Windows-Updates, Treiber, Dienste und Neustarts
+  der letzten 7 Tage.
+- Neu: „Programmstart aufzeichnen“ (Karte Tools) misst eine Minute mit, während das Problemprogramm gestartet wird: was startet, was
+  hängt oder abstürzt, was die Festplatte auslastet.
+
+v2.14 (30.12.2026)
+------------------
+Bericht nach Reparatur richtig, NVIDIA-Grafikfehler (gleich im Python-Kit V2.2)
+- Fehlerbehebung: Abschluss- und Einzelbericht nannten beschädigte Windows-Systemdateien auch nach erfolgreicher Reparatur noch
+  als offen. Jetzt steht dort „waren beschädigt und wurden repariert“, und die Empfehlung entfällt. Voraussetzung: DISM
+  RestoreHealth ohne Fehler und SFC sauber bzw. repariert. Wird danach wieder ein Schaden gefunden, bleibt er offen.
+- Neu: Fehlereinträge des NVIDIA-Treibers (nvlddmkm 13) der letzten 30 Tage stehen im Protokoll und im Technikerteil, mit
+  Anzahl seit der letzten Treiberinstallation. Eine Empfehlung gibt es erst ab 100 Einträgen, weil einzelne normal sind.
+
 v2.13 (29.12.2026)
 ------------------
 Fortschrittsbalken bei der Datensicherung (gleich im Python-Kit V2.19)

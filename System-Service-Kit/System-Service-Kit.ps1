@@ -17,7 +17,7 @@
 $ErrorActionPreference = 'Stop'
 $script:LogPath = $LogPath
 # Versionsnummer des Kits (bei jeder Änderung erhöhen; Ordner auf dem Stick heißt 'System-Service-Kit V<Version>').
-$script:KitVersion = '2.13 Beta'
+$script:KitVersion = '2.15 Beta'
 $script:WorkerMode = [bool]$Worker
 $script:Utf8NoBom = [Text.UTF8Encoding]::new($false)
 $script:TaskIssues = New-Object 'System.Collections.Generic.List[string]'
@@ -997,6 +997,8 @@ function ConvertTo-KitCustomerFinding {
     # Eindeutiger Befund in verständlichen Worten zu einer Empfehlung, sonst '' (nur Eindeutiges für den Kundenbericht).
     param([string]$Text)
     switch -Regex ($Text) {
+        'Benutzerprofil beschädigt' { return 'Ein Benutzerprofil ist beschädigt: Windows meldet dieses Konto mit einem leeren, vorübergehenden Profil an. Neue Dateien gehen dabei beim Abmelden verloren.' }
+        'Benutzerprofil ließ sich zeitweise nicht laden|^Programmstart: ' { return '' }
         'SSD mit bekanntem Firmwarefehler' { return 'Die SSD hat einen bekannten Firmwarefehler des Herstellers: Nach sehr langer Betriebszeit wird sie extrem langsam, obwohl sie sonst als gesund gemeldet wird.' }
         'Windows 11 ohne aktives TPM' { return 'Windows 11 läuft ohne aktiven Sicherheitschip (TPM). Seit dem Update vom November 2026 macht das laut Microsoft den Computer langsam (hohe Prozessorlast, langsame Anmeldung).' }
         'erreicht bald die Grenze von 65.535 Stunden|Legacy-BIOS-Modus – künftige' { return '' }
@@ -1035,6 +1037,7 @@ function ConvertTo-KitCustomerFinding {
         'Abstürze beim Energiesparen' { return 'Der Computer stürzt beim Energiesparen bzw. Aufwachen ab.' }
         'Hardwarefehler \(WHEA\)' { return 'Windows hat Hardwarefehler (Prozessor, Arbeitsspeicher oder Mainboard) protokolliert.' }
         'Grafiktreiber stürzt ab' { return 'Der Grafiktreiber stürzt wiederholt ab.' }
+        'NVIDIA-Grafikfehler gehäuft' { return 'Die NVIDIA-Grafik meldet gehäuft Fehler, meist bei einem bestimmten Spiel oder Programm.' }
         'Arbeitsspeicher wird knapp' { return 'Der Arbeitsspeicher reicht zeitweise nicht aus.' }
         'Zeitüberschreitungen interner' { return 'Die Festplatte reagiert zeitweise nicht – der Computer hängt dann.' }
         'Programm hängt häufig|Explorer hängt häufig' { return 'Einzelne Programme reagieren häufig nicht mehr.' }
@@ -1066,6 +1069,8 @@ function ConvertTo-KitCustomerFinding {
 function ConvertTo-KitCustomerRepair {
     param([string]$Text)
     switch -Regex ($Text) {
+        'Benutzerprofil beschädigt' { return 'Persönliche Dateien sichern und das Benutzerprofil reparieren' }
+        'Benutzerprofil ließ sich zeitweise nicht laden|^Programmstart: ' { return '' }
         'Netzwerk: Neustart erforderlich' { return 'Computer neu starten, damit die Zurücksetzung der Netzwerkeinstellungen wirksam wird' }
         'Netzwerk: MTU' { return 'Paketgröße (MTU) der Netzwerkverbindung anpassen' }
         'Netzwerk: Webseiten laufen in Zeitüberschreitung' { return 'Netzwerkeinstellungen zurücksetzen und störende Schutz- bzw. Werbeprogramme entfernen' }
@@ -1098,6 +1103,7 @@ function ConvertTo-KitCustomerRepair {
         'Abstürze beim Energiesparen' { return 'Aktualisieren von Treibern und BIOS, Energieoptionen anpassen' }
         'Hardwarefehler \(WHEA\)' { return 'Hardwaretest (Arbeitsspeicher, Temperatur) und BIOS-Update' }
         'Grafiktreiber stürzt ab' { return 'Neuinstallation des Grafiktreibers' }
+        'NVIDIA-Grafikfehler gehäuft' { return 'Andere Version des Grafiktreibers testen und das betroffene Spiel bzw. Programm prüfen' }
         'Arbeitsspeicher wird knapp' { return 'Arbeitsspeicher aufrüsten bzw. Hintergrundprogramme reduzieren' }
         'Zeitüberschreitungen interner' { return 'Prüfung von Festplatte, Anschluss und Speichertreibern' }
         'Programm hängt häufig|Explorer hängt häufig' { return 'Aktualisieren bzw. Neuinstallation der betroffenen Programme' }
@@ -1126,6 +1132,9 @@ function Get-KitSteps {
     # Schritt-für-Schritt-Anleitung für den Techniker zu einer Empfehlung.
     param([string]$Text)
     switch -Regex ($Text) {
+        'Benutzerprofil beschädigt' { return @('Profilordner unter C:\Users zuerst sichern, nichts löschen (dort liegen die Dateien des Kunden).','regedit: HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList exportieren. Gibt es die SID mit und ohne .bak: Eintrag ohne .bak umbenennen (.alt), beim anderen .bak entfernen, State und RefCount auf 0.','Neu starten und anmelden. Hilft es nicht: neues Konto anlegen und Daten zurückspielen. SMART prüfen.') }
+        'Benutzerprofil ließ sich zeitweise nicht laden' { return @('Ereignisanzeige > Anwendung, Quelle User Profiles Service: Zeitpunkt und Datei ansehen.','SMART-Werte prüfen; Virenschutz und Sicherungsprogramme beachten, die NTUSER.DAT beim Anmelden sperren.') }
+        '^Programmstart: ' { return @('Protokoll der Aufzeichnung ansehen: gestartete Programme, Rückgabewerte, Abstürze, Laufwerk.',"Kit: 'Was wurde zuletzt geändert?' – passt der Beginn zu einem Update, Treiber oder neuen Programm?",'Sauberer Start zum Eingrenzen: msconfig > Dienste > alle Microsoft-Dienste ausblenden, übrige deaktivieren, Autostart aus, neu starten, erneut aufzeichnen.','Spiele: Dateien im Starter überprüfen lassen (z. B. Steam > Eigenschaften > Installierte Dateien).') }
         'SSD mit bekanntem Firmwarefehler|erreicht bald die Grenze von 65.535 Stunden' { return @('SSD schon langsam: PC ganz aus- und wieder einschalten, sie kann dann etwa 1 Stunde normal schnell sein – diese Zeit für die Datensicherung nutzen.',"Kit: 'Benutzerdaten sichern' auf ein externes Laufwerk.",'Firmware-Update beim Gerätehersteller suchen (Dell: Support-Seite mit Service-Tag, Dell KB 000464492; Mindest-Firmware 5100 L013, 5200 F006; Cisco: FN74426, 5300 D3MC001, 5400 D4CS003) bzw. Micron Storage Executive. Keine Firmware eines anderen Geräteherstellers aufspielen.','Gibt es für das Gerät keine Firmware (z. B. Dell mit 5300/5400) oder ist die Grenze schon erreicht: SSD tauschen und System klonen bzw. neu installieren.','Danach Kit: Systemdiagnose (SMART-Zeile mit Firmwarestand prüfen).') }
         'Windows 11 ohne aktives TPM' { return @('BIOS/UEFI öffnen (beim Start F2/Entf/F10), TPM einschalten: Intel „PTT“ bzw. AMD „fTPM“ (Security/Advanced/Trusted Computing).','Achtung BitLocker: nach dem Einschalten kann der Wiederherstellungsschlüssel abgefragt werden – vorher Schlüssel sichern bzw. BitLocker anhalten.','Unter Windows: tpm.msc zeigt „TPM ist einsatzbereit“; danach neu starten und CPU-Last (svchost.exe) im Task-Manager prüfen.','Hat das Gerät kein TPM: mit dem Kunden Aufrüstung (TPM-Modul) bzw. Ersatz besprechen.') }
         'Legacy-BIOS-Modus – künftige' { return @("Kit: 'Benutzerdaten sichern'.",'BitLocker anhalten (manage-bde -protectors -disable C:).','Eingabeaufforderung als Administrator: mbr2gpt /validate /allowFullOS, bei Erfolg mbr2gpt /convert /allowFullOS.','Neu starten, im BIOS auf UEFI umstellen (CSM/Legacy aus, ggf. Secure Boot ein); danach BitLocker fortsetzen und Kit: Systemdiagnose.') }
@@ -1165,6 +1174,7 @@ function Get-KitSteps {
         'Abstürze beim Energiesparen' { return @('Chipsatz-, Grafik- und Intel-ME-Treiber sowie BIOS vom Gerätehersteller aktualisieren.','Testweise Schnellstart (Energieoptionen) und Hybrid-Standby deaktivieren; powercfg /sleepstudy bzw. /energy auswerten.') }
         'Hardwarefehler \(WHEA\)' { return @('Ereignisanzeige > System > WHEA-Logger: Komponente (Prozessor/Speicher/PCI Express) ablesen.','Arbeitsspeicher testen (MemTest86), Riegel einzeln testen bzw. tauschen.','Temperatur prüfen, BIOS aktualisieren, Übertaktung/XMP testweise deaktivieren.') }
         'Grafiktreiber stürzt ab' { return @('Grafiktreiber mit DDU (abgesicherter Modus) entfernen und aktuellen Treiber vom Geräte- bzw. Grafikkartenhersteller installieren.','Temperatur der Grafik unter Last prüfen (HWMonitor), Lüfter reinigen.') }
+        'NVIDIA-Grafikfehler gehäuft' { return @('Ereignisanzeige > System > nvlddmkm: Zeitpunkte mit Spiel- bzw. Programmabstürzen vergleichen.','Übertaktung von Grafikkarte, CPU und Arbeitsspeicher testweise zurücknehmen, Overlays beenden.','Andere Version des NVIDIA-Treibers testen (vorher mit DDU im abgesicherten Modus entfernen), danach die Ereignisse erneut prüfen.','Bleiben die Fehler in mehreren Programmen: Stromstecker, Netzteil, Temperatur und Grafikkarte prüfen.') }
         'Arbeitsspeicher wird knapp' { return @("Kit: 'Leistungsanalyse' (Speicherverbraucher, Autostart).",'Autostart-Programme reduzieren, Browser-Tabs/Erweiterungen prüfen.','Arbeitsspeicher aufrüsten (Typ/Steckplätze mit CPU-Z bzw. Herstellerangaben ermitteln).') }
         'Zeitüberschreitungen interner' { return @('SMART prüfen (CrystalDiskInfo), SATA-Kabel/Anschluss bzw. M.2-Sitz prüfen.','Speichercontroller-Treiber (Intel RST/AHCI) und SSD-Firmware aktualisieren.') }
         'Programm hängt häufig|Explorer hängt häufig' { return @('Betroffene Programme aktualisieren bzw. deinstallieren und neu installieren.','Beim Explorer: Shell-Erweiterungen mit ShellExView prüfen, Netzlaufwerke trennen.') }
@@ -1330,6 +1340,7 @@ function Invoke-SystemDiagnosis {
     if ($winReEnabled -eq $false) { & $recommend 3 'Die Windows-Wiederherstellungsumgebung ist deaktiviert – bei Startproblemen gibt es dann keine Startreparatur/Systemwiederherstellung: reagentc /enable ausführen.' }
     foreach ($item in @(Get-FreezeIndicators)) { & $recommend $item.Priority $item.Text }
     if ($subscriptionSoftware.Count) { & $recommend 5 (Get-SubscriptionRecommendation $subscriptionSoftware) }
+    Invoke-ProfileCheck -Recommend $recommend
     Invoke-KnownProblemDriverCheck -Recommend $recommend
     Invoke-IntelCpuCheck -Recommend $recommend
     $secureBoot = Invoke-SecureBootCheck -Recommend $recommend
@@ -1415,6 +1426,22 @@ function Test-InAutostart {
     return $false
 }
 
+function Get-NvidiaErrors {
+    # nvlddmkm 13 ("Graphics Exception"): einzelne Einträge sind normal, meist von einem Spiel; der Treiber läuft dabei weiter.
+    # Protokolliert die Anzahl; Empfehlungstext erst ab 100 seit der letzten Treiberinstallation, sonst '' (gleich im Python-Kit).
+    param([datetime[]]$Times, $Install)
+    $times = @($Times | Sort-Object)
+    if (-not $times.Count) { return '' }
+    $text = 'NVIDIA-Grafikfehler (nvlddmkm 13): {0}x in 30 Tagen, zuletzt {1}' -f $times.Count, $times[-1].ToString('dd.MM.yyyy HH:mm')
+    if ($Install -and [string]$Install.Name -match '(?i)NVIDIA|GeForce|Quadro|\bRTX\b' -and $times[0] -lt $Install.Time) {
+        $times = @($times | Where-Object { $_ -ge $Install.Time })
+        $text += '; davon {0} seit der Treiberinstallation am {1}' -f $times.Count, $Install.Time.ToString('dd.MM.yyyy HH:mm')
+    }
+    Write-TaskLog ($text + '. Meist von einem einzelnen Spiel oder Programm, der Treiber läuft dabei weiter.')
+    if ($times.Count -lt 100) { return '' }
+    return ('NVIDIA-Grafikfehler gehäuft ({0}x nvlddmkm 13 in 30 Tagen): betroffenes Spiel/Programm feststellen, Übertaktung zurücknehmen, andere Version des Grafiktreibers testen.' -f $times.Count)
+}
+
 function Get-FreezeIndicators {
     # Prüfung "Gerät friert ein / hängt sich auf" (30 Tage, nur lesend). Schreibt Befunde ins Protokoll, liefert Empfehlungen (Priority, Text).
     # Harte Abschaltung = Kernel-Power 41 ohne Bluescreen (BugcheckCode 0); PowerButtonTimestamp <> 0 = Netzschalter gedrückt gehalten.
@@ -1460,7 +1487,8 @@ function Get-FreezeIndicators {
     # Grafiksystems ohne sichtbaren Fehler (486 in 30 Tagen, 0x Display 4101, keine Probleme).
     $gpuReports = @($reports | Where-Object { $_.Code -in '141','117','1A8' })
     # Abstürze vor der letzten Neuinstallation des Grafiktreibers (z. B. nach DDU) sind damit behandelt
-    $install = if ($gpuReports.Count -or $tdrEvents.Count) { Get-GpuDriverInstall } else { $null }
+    $nvEvents = @(& $read @{ LogName = 'System'; ProviderName = 'nvlddmkm'; Id = 13; StartTime = $since } 5000)
+    $install = if ($gpuReports.Count -or $tdrEvents.Count -or $nvEvents.Count) { Get-GpuDriverInstall } else { $null }
     if ($install) {
         $before = @($gpuReports | Where-Object { $_.Time -lt $install.Time }).Count + @($tdrEvents | Where-Object { $_.TimeCreated -lt $install.Time }).Count
         if ($before) {
@@ -1476,6 +1504,8 @@ function Get-FreezeIndicators {
     $gpuTxt = if ($gpuLive) { ', {0}x LiveKernelEvent {1}' -f $gpuLive, (($gpuGroups | ForEach-Object { $_.Name }) -join '/') } else { '' }
     if ($tdr -ge 2 -or $gpuLive -ge 3) { & $add 3 ("Grafiktreiber stürzt ab ({0}x Display 4101{1}): Grafiktreiber vom Gerätehersteller sauber neu installieren (DDU), Temperatur der Grafik prüfen." -f $tdr, $gpuTxt) }
     elseif ($gpuLive -or $tdr) { Write-TaskLog ("Grafik: vereinzelte Rücksetzungen ({0}x Display 4101{1}) – nur beobachten." -f $tdr, $gpuTxt) }
+    $nvText = Get-NvidiaErrors @($nvEvents | ForEach-Object { $_.TimeCreated }) $install
+    if ($nvText) { & $add 4 $nvText }
 
     # Arbeitsspeicher knapp (Resource-Exhaustion-Detector 2004)
     $lowMemory = @(& $read @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Resource-Exhaustion-Detector'; Id = 2004; StartTime = $since } 200)
@@ -4275,12 +4305,251 @@ function Invoke-StartupAnalysis {
             & $recommend 3 ("Das kumulative Update {0} (installiert {1:dd.MM.yyyy}) kommt als Ursache in Frage: 'Kumulatives Update entfernen', danach 'Windows Update pausieren', damit es nicht sofort zurückkommt." -f $newest.Version, $newest.InstallTime)
         }
     }
+    Invoke-ProfileCheck -Recommend $recommend
     Invoke-KnownProblemDriverCheck -Recommend $recommend
     Invoke-IntelCpuCheck -Recommend $recommend
     if ((Test-SafeMode) -and -not @($recommendations | Where-Object { $_.Priority -le 3 }).Count) { & $recommend 3 "Im abgesicherten Modus keine eindeutige Ursache: 'Windows reparieren' (SFC) ausführen; Treiber/Virenschutz als Ursache prüfen; danach normal starten." }
 
     # ---- Ergebnis
     Complete-Recommendations -List $recommendations -NoneText 'Keine Auffälligkeiten gefunden, die auf ein Startproblem hindeuten.'
+}
+
+# ---------------------------------------------------------------------------
+# Benutzerprofile, letzte Änderungen, Programmstart aufzeichnen (Kit 2.15, wie Python-Kit V2.2) – alles nur lesend
+# ---------------------------------------------------------------------------
+function Get-ProfileProblems {
+    # Nur echte Benutzerkonten (S-1-5-21-…). Temporäre Profile der Windows-Hilfskonten (UMFD, Font Driver Host, S-1-5-96-…) sind harmlos.
+    # Profiles: Sid, Path, State, Name. Events: Time, Sid, Name.
+    param($Profiles,$Events)
+    $bySid = @{}; foreach ($p in @($Profiles)) { $bySid[[string]$p.Sid] = $p }
+    $isTemp = {
+        param($p)
+        if (([int64]$p.State -band 0x800) -ne 0) { return $true }
+        return ((([string]$p.Path).TrimEnd('\') -split '\\')[-1] -match '^TEMP(\..+)?$' -and [string]$p.Name -ne 'temp')
+    }
+    $damaged = @(); $temp = @()
+    foreach ($p in @($Profiles)) {
+        $sid = [string]$p.Sid
+        if ($sid -match '^(S-1-5-21-[\d-]+)\.bak$') {
+            $base = $Matches[1]; $live = $bySid[$base]      # heiler Eintrag daneben:.bak ist nur ein alter Rest
+            if (-not $live -or (& $isTemp $live)) { $damaged += [pscustomobject]@{ Sid = $base; Name = $p.Name } }
+        } elseif ($sid -match '^S-1-5-21-[\d-]+$' -and (& $isTemp $p)) { $temp += [pscustomobject]@{ Sid = $sid; Name = $p.Name } }
+    }
+    [pscustomobject]@{ Damaged = @($damaged); Temp = @($temp); Events = @($Events | Where-Object { [string]$_.Sid -match '^S-1-5-21-[\d-]+$' }) }
+}
+
+function Invoke-ProfileCheck {
+    param([Parameter(Mandatory=$true)][scriptblock]$Recommend)
+    try {
+        $nameOf = { param($s) try { ((New-Object Security.Principal.SecurityIdentifier(($s -replace '\.bak$',''))).Translate([Security.Principal.NTAccount]).Value -split '\\')[-1] } catch { '' } }
+        $profiles = @(Get-ChildItem -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList' -ErrorAction Stop | ForEach-Object {
+            $q = Get-ItemProperty -LiteralPath $_.PSPath -ErrorAction SilentlyContinue
+            [pscustomobject]@{ Sid = $_.PSChildName; Path = [string]$q.ProfileImagePath; State = [int64]$(if ($null -ne $q.State) { $q.State } else { 0 }); Name = [string](& $nameOf $_.PSChildName) }
+        })
+        $events = @()
+        try {
+            $events = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Microsoft-Windows-User Profiles Service'; Id = 1500,1502,1508,1511,1515; StartTime = (Get-Date).AddDays(-30) } -MaxEvents 300 -ErrorAction Stop |
+                ForEach-Object { [pscustomobject]@{ Time = $_.TimeCreated; Sid = [string]$_.UserId; Name = [string](& $nameOf ([string]$_.UserId)) } })
+        } catch {}
+        $r = Get-ProfileProblems -Profiles $profiles -Events $events
+        $users = @($profiles | Where-Object { $_.Sid -match '^S-1-5-21-[\d-]+$' }); $bad = @($r.Damaged) + @($r.Temp)
+        $names = { param($items) (@($items | ForEach-Object { if ($_.Name) { $_.Name } else { 'unbekanntes Konto' } }) | Select-Object -Unique) -join ', ' }
+        Write-TaskLog ("Benutzerprofile: {0} Benutzerkonto/-konten geprüft, {1}" -f $users.Count, $(if ($bad.Count) { 'beschädigt: ' + (& $names $bad) } else { 'keine beschädigten Profile' }))
+        if ($bad.Count) {
+            $current = ''; try { $current = [string](Get-TaskUser).Sid } catch {}
+            & $Recommend $(if (@($bad | Where-Object { $_.Sid -eq $current }).Count) { 1 } else { 2 }) ("Benutzerprofil beschädigt (Konto {0}): Windows meldet mit einem temporären Profil an, neue Dateien gehen beim Abmelden verloren. Daten sichern, dann das Profil reparieren." -f (& $names $bad))
+        } elseif ($r.Events.Count) {
+            $last = ($r.Events | Sort-Object Time | Select-Object -Last 1).Time
+            & $Recommend 4 ("Benutzerprofil ließ sich zeitweise nicht laden (Konto {0}, {1} Meldung(en) in 30 Tagen, zuletzt {2:dd.MM.yyyy HH:mm}); jetzt ist es in Ordnung. Datenträger und Virenschutz prüfen." -f (& $names $r.Events), $r.Events.Count, $last)
+        }
+    } catch { Write-TaskLog "Benutzerprofile nicht prüfbar: $($_.Exception.Message)" }
+}
+
+function ConvertTo-InstallDate {
+    # InstallDate JJJJMMTT; manche Programme schreiben Unsinn (z. B. 20263508)
+    param([string]$Value)
+    $d = [datetime]::MinValue
+    if ([datetime]::TryParseExact($Value.Trim(),'yyyyMMdd',[Globalization.CultureInfo]::InvariantCulture,'None',[ref]$d)) { return $d }
+    return $null
+}
+
+function Invoke-RecentChanges {
+    $days = 7; $since = (Get-Date).AddDays(-$days)
+    Write-TaskLog "Änderungen der letzten $days Tage (nur lesend, es wird nichts geändert)."
+    $list = New-Object 'System.Collections.Generic.List[object]'
+    $add = { param($Time,[string]$Text,[bool]$Timed = $true) [void]$list.Add([pscustomobject]@{ Time = $Time; Text = ($Text -replace '\s+',' ').Trim(); Timed = $Timed }) }
+    $user = $null; try { $user = Get-TaskUser } catch {}
+    $un = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'
+    $paths = @("HKLM:\$un",('HKLM:\' + $un.Replace('SOFTWARE\','SOFTWARE\WOW6432Node\'))); if ($user -and $user.Sid) { $paths += "Registry::HKEY_USERS\$($user.Sid)\$un" }
+    foreach ($p in @(Get-ItemProperty -Path $paths -ErrorAction SilentlyContinue)) {
+        if (-not $p.DisplayName -or $p.SystemComponent) { continue }
+        $d = ConvertTo-InstallDate ([string]$p.InstallDate)
+        if ($d -and $d -ge $since.Date -and $d -le (Get-Date)) { & $add $d ("Programm: {0} {1}" -f $p.DisplayName,$p.DisplayVersion) $false }
+    }
+    $read = { param($Log,$Provider,$Ids) try { @(Get-WinEvent -FilterHashtable @{ LogName = $Log; ProviderName = $Provider; Id = $Ids; StartTime = $since } -MaxEvents 300 -ErrorAction Stop) } catch { @() } }
+    foreach ($e in @(& $read 'Application' 'MsiInstaller' @(1033,1034,1036))) {
+        $v = @($e.Properties | ForEach-Object { [string]$_.Value })
+        if ($e.Id -eq 1033 -and $v.Count -gt 3 -and $v[3] -notin '','0','3010') { & $add $e.TimeCreated ("Programm: Installation fehlgeschlagen: {0} (Fehler {1})" -f $v[0],$v[3]) }
+        else { & $add $e.TimeCreated ("Programm: {0} {1} {2}" -f $v[0],$v[1],$(switch ($e.Id) { 1033 { 'installiert' } 1034 { 'entfernt' } default { 'Update installiert' } })) }
+    }
+    $counted = @{}
+    foreach ($e in @(& $read 'System' 'Microsoft-Windows-WindowsUpdateClient' @(19,20))) {
+        $v = @($e.Properties | ForEach-Object { [string]$_.Value })
+        $title = if ($e.Id -eq 19) { $v[0] } else { $t = @($v | Where-Object { $_.Length -gt 12 -and $_ -notmatch '^(0x|\{|-?\d+$)' }); if ($t.Count) { $t[0] } else { $v[0] } }
+        $group = if ($title -match 'KB2267602|KB4052623|Security Intelligence|Sicherheitsintelligenz|Definition') { 'Virendefinitionen' } elseif ($title -cmatch '^9[A-Z0-9]{11}-') { 'Store-Apps' } else { '' }
+        if ($group -and $e.Id -eq 19) { $k = "{0:yyyyMMdd}|{1}" -f $e.TimeCreated,$group; if (-not $counted.ContainsKey($k)) { $counted[$k] = @() }; $counted[$k] += $e.TimeCreated }
+        else { & $add $e.TimeCreated ("Windows-Update: {0}{1}" -f $title,$(if ($e.Id -eq 20) { ' – fehlgeschlagen' })) }
+    }
+    foreach ($k in $counted.Keys) { & $add ($counted[$k] | Sort-Object | Select-Object -Last 1) ("Windows-Update: {0}: {1}x aktualisiert" -f ($k -split '\|')[1],$counted[$k].Count) }
+    foreach ($e in @(& $read 'System' 'Service Control Manager' @(7045))) {
+        $path = [string]$e.Properties[1].Value; if ($path -match '(?i)^\s*"?(.+?\.(?:exe|sys|dll))\b') { $path = $Matches[1] }
+        & $add $e.TimeCreated ("Dienst/Treiber neu: {0} ({1})" -f $e.Properties[0].Value,$path)
+    }
+    foreach ($e in @(& $read 'System' 'Microsoft-Windows-Kernel-General' @(12))) { & $add $e.TimeCreated 'Start: Windows gestartet' }
+    foreach ($e in @(& $read 'System' 'Microsoft-Windows-Kernel-Power' @(41))) { & $add $e.TimeCreated 'Start: Vorher nicht ordnungsgemäß heruntergefahren (Absturz, Stromausfall oder Netzschalter)' }
+    foreach ($e in @(& $read 'System' 'User32' @(1074))) { & $add $e.TimeCreated ("Neustart/Herunterfahren ausgelöst durch {0}" -f (([string]$e.Properties[0].Value -replace '\s*\(.*$','') -split '\\')[-1]) }
+
+    $setup = @(Get-SetupApiDriverEvents -Path (Join-Path $env:WINDIR 'INF\setupapi.dev.log') -Days $days)
+    $routine = @($setup | Group-Object Label | Where-Object { @($_.Group | ForEach-Object { $_.Time.Date } | Select-Object -Unique).Count -ge 3 } | ForEach-Object { $_.Name })
+    foreach ($d in $setup) { if (-not $d.Arrival -and $routine -notcontains $d.Label) { & $add $d.Time ("Treiber: {0}{1}" -f $d.Label,$(if ($d.Status -ne 'OK') { " – fehlgeschlagen $($d.Code) $($d.CodeText)" })) } }
+    if ($user -and $user.ProfilePath) {
+        foreach ($line in @(Get-Content -LiteralPath (Join-Path $user.ProfilePath 'AppData\Local\Wartungsprogramm\log.txt') -Encoding UTF8 -ErrorAction SilentlyContinue)) {
+            if ($line -match '^\W*(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\s+((?:Update gestartet|Update beendet|Aufgeräumt|Aktion).*)$') {
+                $text = $Matches[2]; $t = [datetime]::ParseExact($Matches[1],'yyyy-MM-dd HH:mm:ss',[Globalization.CultureInfo]::InvariantCulture)
+                if ($t -ge $since) { & $add $t "Systemwartung: $text" }
+            }
+        }
+    }
+    foreach ($line in @(Get-Content -LiteralPath (Join-Path $env:ProgramData 'Wartungsprogramm\auto-updates.txt') -Encoding UTF8 -ErrorAction SilentlyContinue)) {
+        $v = $line -split '\|'; $t = [datetime]::MinValue
+        if ($v.Count -ge 7 -and [datetime]::TryParseExact($v[0].Trim(),'yyyy-MM-dd HH:mm',[Globalization.CultureInfo]::InvariantCulture,'None',[ref]$t) -and $t -ge $since) { & $add $t ("Systemwartung: {0} {1} -> {2}: {3}" -f $v[2],$v[3],$v[4],$v[6]) }
+    }
+
+    if (-not $list.Count) { Write-TaskLog 'Keine Änderungen gefunden.'; return }
+    $culture = [Globalization.CultureInfo]::GetCultureInfo('de-DE'); $total = 0
+    $byDay = @($list | Group-Object { $_.Time.ToString('yyyyMMdd') } | Sort-Object Name -Descending)
+    foreach ($day in $byDay) {
+        Write-TaskLog ("---- {0} ----" -f $day.Group[0].Time.ToString('dddd, dd.MM.yyyy',$culture))
+        $lines = @($day.Group | Sort-Object @{e={-not $_.Timed}},Time,Text | ForEach-Object { '{0}  {1}' -f $(if ($_.Timed) { $_.Time.ToString('HH:mm') } else { '  –  ' }),$_.Text } | Select-Object -Unique)
+        $total += $lines.Count
+        foreach ($l in @($lines | Select-Object -First 60)) { Write-TaskLog $l }
+        if ($lines.Count -gt 60) { Write-TaskLog ("… und {0} weitere" -f ($lines.Count - 60)) }
+    }
+    Write-TaskLog ("BEFUND: Änderungen der letzten {0} Tage: {1} Einträge an {2} Tag(en), Liste im Protokoll." -f $days,$total,$byDay.Count)
+    if ($routine.Count) { Write-TaskLog ('Nicht aufgeführt, weil Windows sie fast täglich neu einrichtet: ' + (@($routine | Select-Object -First 8) -join ', ')) }
+    Write-TaskLog 'Programme ohne eigenes Installationsdatum fehlen in dieser Liste; Einträge mit „–“ haben nur ein Datum.'
+}
+
+$script:LaunchNoise = @('conhost','wmiprvse','dllhost','backgroundtaskhost','searchprotocolhost','searchfilterhost','runtimebroker','svchost','taskhostw','smartscreen','consent','audiodg',
+    'werfault','wermgr','sppsvc','trustedinstaller','tiworker','mobsync','compattelrunner','msmpeng','mpcmdrun','ctfmon','applicationframehost','useroobebroker','sihost','rundll32','ngen',
+    'ngentask','mscorsvw','microsoftedgeupdate','googleupdate','updater','systemsettingsbroker','shellexperiencehost','wmiadap')
+$script:LaunchExitTexts = @{ 'C0000135' = 'eine benötigte Programmdatei (DLL) fehlt'; 'C0000142' = 'eine Programmdatei (DLL) ließ sich nicht laden'; 'C000007B' = 'falsche oder beschädigte Laufzeitdateien (32/64 Bit)'
+    'C0000005' = 'Speicherzugriffsfehler'; 'C0000409' = 'vom Programm selbst abgebrochen (Schutzprüfung)'; 'C0000374' = 'beschädigter Programmspeicher'; 'C000001D' = 'Prozessor kennt einen Befehl nicht'
+    'E0434352' = 'Fehler in einer .NET-Anwendung'; 'C0000022' = 'Zugriff verweigert' }
+
+function Get-LaunchFindings {
+    # Auswertung ohne Systemzugriff. Procs: Name, Path, Start, Window, MaxHung, End, Exit. Disks: Name, Active, Busy, Rate. Top: Name, MB. Crashes: App, Module, Code.
+    param($Procs,$Disks,$Top,$Crashes)
+    $findings = @(); $recs = @()
+    $rec = { param($Priority,$Text) [pscustomobject]@{ Priority = $Priority; Text = $Text } }
+    $Procs = @($Procs | Where-Object { $_ -and $script:LaunchNoise -notcontains ([string]$_.Name).ToLower() } | Sort-Object Start)
+    $names = { param($items) (@($items | ForEach-Object { $_.Name } | Select-Object -Unique) | Select-Object -First 4) -join ', ' }
+    foreach ($p in @($Procs | Select-Object -First 25)) {
+        $parts = @(('gestartet nach {0:N0} s' -f $p.Start),$(if ($null -ne $p.Window) { 'Fenster nach {0:N0} s' -f $p.Window } else { 'kein Fenster' }))
+        if ($p.MaxHung -ge 3) { $parts += 'Fenster reagierte zeitweise nicht' }
+        if ($null -ne $p.End) {
+            $t = 'beendet nach {0:N0} s' -f [Math]::Max(0,$p.End - $p.Start)
+            if ($p.Exit -and $p.Exit -ne '00000000') { $t += ", Rückgabewert 0x$($p.Exit)"; if ($script:LaunchExitTexts[$p.Exit]) { $t += " ($($script:LaunchExitTexts[$p.Exit]))" } }
+            $parts += $t
+        } else { $parts += 'läuft noch' }
+        $findings += ('{0}: {1}{2}' -f $p.Name,($parts -join ', '),$(if ($p.Path) { " [$($p.Path)]" }))
+    }
+    foreach ($c in @($Crashes | Where-Object { $_ })) {
+        $findings += "Absturz laut Windows: $($c.App), fehlerhaftes Modul $($c.Module), Code 0x$($c.Code)"
+        $recs += & $rec 2 "Programmstart: $($c.App) ist abgestürzt (Modul $($c.Module)). Modul zuordnen: gehört es zum Programm, dieses neu installieren; gehört es zu Grafiktreiber, Overlay oder einem anderen Programm, dieses aktualisieren bzw. testweise beenden."
+    }
+    $crashed = $recs.Count -gt 0
+    $badExit = @($Procs | Where-Object { $_.Exit -and $script:LaunchExitTexts[$_.Exit] })
+    if (-not $Procs.Count) {
+        $findings += 'In der Messzeit wurde kein neues Programm gestartet.'
+        $recs += & $rec 4 'Programmstart: Windows hat kein neues Programm gestartet. Entweder lief es schon im Hintergrund (Task-Manager prüfen, beenden, Aufzeichnung wiederholen) oder der Aufruf kam nicht an (Verknüpfung, Virenschutz, Starter prüfen).'
+    } elseif ($badExit.Count -and -not $crashed) {
+        $recs += & $rec 2 "Programmstart: $($badExit[0].Name) bricht ab, $($script:LaunchExitTexts[$badExit[0].Exit]) (0x$($badExit[0].Exit)). Laufzeitpakete (Visual C++, .NET, DirectX) und das Programm reparieren bzw. neu installieren."
+    } elseif (-not $crashed -and -not @($Procs | Where-Object { $null -ne $_.Window }).Count) {
+        $running = @($Procs | Where-Object { $null -eq $_.End })
+        if ($running.Count) { $recs += & $rec 3 "Programmstart: $(& $names $running) läuft, öffnet aber kein Fenster. Overlays und Hilfsprogramme (Übertaktung, Fensterverwaltung, Aufnahme) beenden, Virenschutz prüfen, dann erneut aufzeichnen." }
+        else { $recs += & $rec 3 "Programmstart: $(& $names $Procs) beendet sich ohne Fenster und ohne Fehlermeldung. 'Was wurde zuletzt geändert?' ansehen, Programm reparieren, danach erneut aufzeichnen." }
+    }
+    $hung = @($Procs | Where-Object { $_.MaxHung -ge 3 })
+    if ($hung.Count) { $recs += & $rec 3 "Programmstart: $(& $names $hung) öffnet ein Fenster, reagiert aber nicht." }
+    $Top = @($Top | Where-Object { $_ })
+    foreach ($d in @($Disks | Where-Object { $_ } | Sort-Object Active -Descending)) {
+        if ($d.Active -ge 5) { $findings += ('Laufwerk {0}: im Mittel {1:N0}% ausgelastet, {2:N0}% der Zeit voll, {3:N1} MB/s' -f $d.Name,$d.Active,($d.Busy * 100),$d.Rate) }
+        if ($d.Busy -ge 0.5) {
+            $by = if ($Top.Count) { ", am meisten $($Top[0].Name)" } else { '' }
+            if ($d.Rate -lt 20) { $recs += & $rec 3 ('Programmstart: Laufwerk {0} war {1:N0}% der Zeit voll ausgelastet, schaffte aber nur {2:N1} MB/s{3}. Bei einer Festplatte (HDD) normal, bei einer SSD auffällig: SMART prüfen (Systemdiagnose).' -f $d.Name,($d.Busy * 100),$d.Rate,$by) }
+            else { $recs += & $rec 4 ('Programmstart: Laufwerk {0} war {1:N0}% der Zeit voll ausgelastet ({2:N0} MB/s{3}).' -f $d.Name,($d.Busy * 100),$d.Rate,$by) }
+        }
+    }
+    if ($Top.Count) { $findings += 'Meiste Lese-/Schreibdaten (auch Netzwerk): ' + (@($Top | ForEach-Object { '{0} {1:N0} MB' -f $_.Name,$_.MB }) -join ', ') }
+    [pscustomobject]@{ Findings = @($findings); Recs = @($recs) }
+}
+
+function Invoke-LaunchRecord {
+    param([int]$Seconds = 60)
+    Write-TaskLog 'Programmstart aufzeichnen (nur lesend, es wird nichts geändert). Vorbereitung …'
+    $trace = $true
+    try {
+        Register-CimIndicationEvent -ClassName Win32_ProcessStartTrace -SourceIdentifier sskStart -ErrorAction Stop
+        Register-CimIndicationEvent -ClassName Win32_ProcessStopTrace -SourceIdentifier sskStop -ErrorAction Stop
+    } catch { $trace = $false }
+    $null = @(Get-CimInstance Win32_PerfFormattedData_PerfDisk_PhysicalDisk -ErrorAction SilentlyContinue); $null = @(Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -ErrorAction SilentlyContinue)
+    $t0 = Get-Date; $procs = @{}; $disks = @{}; $io = @{}
+    Write-TaskLog ("Aufzeichnung läuft $Seconds Sekunden – JETZT das Programm starten.{0}" -f $(if (-not $trace) { ' (Sehr kurz laufende Prozesse werden an diesem PC nicht erfasst.)' }))
+    $get = { param($Name,$Id,$Start) $k = "$Id|$($Name.ToLower())"
+        if (-not $procs.ContainsKey($k)) { $procs[$k] = [pscustomobject]@{ Name = $Name; Path = ''; Start = $Start; Window = $null; Hung = 0; MaxHung = 0; End = $null; Exit = ''; Last = $Start }
+            if ($script:LaunchNoise -notcontains $Name.ToLower()) { Write-TaskLog ('  {0,4:N0} s  neu: {1}' -f $Start,$Name) } }
+        $procs[$k] }
+    try {
+        while (((Get-Date) - $t0).TotalSeconds -lt $Seconds) {
+            $now = Get-Date; $sec = ($now - $t0).TotalSeconds
+            Write-TaskProgress -Percent ([Math]::Min(99,100 * $sec / $Seconds)) -Text ('JETZT das Programm starten. Noch {0:N0} Sekunden' -f ($Seconds - $sec))
+            foreach ($d in @(Get-CimInstance Win32_PerfFormattedData_PerfDisk_PhysicalDisk -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne '_Total' })) {
+                $n = (@([regex]::Matches([string]$d.Name,'[A-Z]:') | ForEach-Object { $_.Value }) -join ' '); if (-not $n) { $n = "Datenträger $($d.Name)" }
+                if (-not $disks.ContainsKey($n)) { $disks[$n] = New-Object 'System.Collections.Generic.List[object]' }
+                [void]$disks[$n].Add([pscustomobject]@{ A = [Math]::Max(0,100 - [int]$d.PercentIdleTime); R = ([double]$d.DiskReadBytesPersec + [double]$d.DiskWriteBytesPersec) / 1MB })
+            }
+            foreach ($p in @(Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -notin '_Total','Idle' -and $_.IDProcess -ne $PID -and $_.IODataBytesPersec -gt 0 } | Sort-Object IODataBytesPersec -Descending | Select-Object -First 6)) {
+                $n = $p.Name -replace '#\d+$',''; $io[$n] = [double]$io[$n] + $p.IODataBytesPersec * 2 / 1MB
+            }
+            $stops = @()
+            foreach ($id in 'sskStart','sskStop') { foreach ($e in @(Get-Event -SourceIdentifier $id -ErrorAction SilentlyContinue)) {
+                $n = $e.SourceEventArgs.NewEvent; $name = [string]$n.ProcessName -replace '\.exe$',''; $s = ($e.TimeGenerated - $t0).TotalSeconds
+                if ($n.ProcessID -ne $PID -and $s -ge 0) { if ($id -eq 'sskStart') { $null = & $get $name ([int]$n.ProcessID) $s } else { $stops += ,@("$([int]$n.ProcessID)|$($name.ToLower())",$s,('{0:X8}' -f [uint32]$n.ExitStatus)) } }
+                Remove-Event -EventIdentifier $e.EventIdentifier -ErrorAction SilentlyContinue
+            } }
+            $alive = @{}
+            foreach ($p in @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.CreationDate -ge $t0 -and $_.ProcessId -ne $PID })) {
+                $name = $p.Name -replace '\.exe$',''; $r = & $get $name ([int]$p.ProcessId) (($p.CreationDate - $t0).TotalSeconds); $alive["$([int]$p.ProcessId)|$($name.ToLower())"] = $true
+                if (-not $r.Path) { $r.Path = [string]$p.ExecutablePath }; $r.Last = $sec
+                $g = Get-Process -Id $p.ProcessId -ErrorAction SilentlyContinue; $win = $g -and $g.MainWindowHandle -ne [IntPtr]::Zero
+                if ($win -and $null -eq $r.Window) { $r.Window = $sec }
+                if ($win -and -not $g.Responding) { $r.Hung++ } else { $r.Hung = 0 }; $r.MaxHung = [Math]::Max($r.MaxHung,$r.Hung)
+            }
+            foreach ($x in $stops) { if ($procs.ContainsKey($x[0])) { $procs[$x[0]].End = $x[1]; $procs[$x[0]].Exit = $x[2] } }
+            foreach ($k in @($procs.Keys)) { if (-not $alive.ContainsKey($k) -and $null -eq $procs[$k].End -and $procs[$k].Last -lt $sec - 1) { $procs[$k].End = $sec } }
+            $rest = 2000 - ((Get-Date) - $now).TotalMilliseconds; if ($rest -gt 0) { Start-Sleep -Milliseconds ([int]$rest) }
+        }
+    } finally {
+        foreach ($id in 'sskStart','sskStop') { Unregister-Event -SourceIdentifier $id -ErrorAction SilentlyContinue; Get-Event -SourceIdentifier $id -ErrorAction SilentlyContinue | Remove-Event -ErrorAction SilentlyContinue }
+    }
+    $crashes = @(); try { $crashes = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Application Error'; Id = 1000; StartTime = $t0 } -MaxEvents 20 -ErrorAction Stop | ForEach-Object {
+        [pscustomobject]@{ App = [string]$_.Properties[0].Value; Module = [string]$_.Properties[3].Value; Code = ([string]$_.Properties[6].Value -replace '^0x','') } }) } catch {}
+    $diskRows = @($disks.Keys | ForEach-Object { $v = $disks[$_].ToArray(); [pscustomobject]@{ Name = $_; Active = ($v | ForEach-Object { [Math]::Min(100,$_.A) } | Measure-Object -Average).Average; Busy = @($v | Where-Object { $_.A -ge 90 }).Count / $v.Count; Rate = ($v | Measure-Object R -Average).Average } })
+    $top = @($io.GetEnumerator() | Where-Object { $_.Value -ge 5 } | Sort-Object Value -Descending | Select-Object -First 5 | ForEach-Object { [pscustomobject]@{ Name = $_.Key; MB = $_.Value } })
+    $r = Get-LaunchFindings -Procs @($procs.Values) -Disks $diskRows -Top $top -Crashes $crashes
+    foreach ($f in $r.Findings) { Write-TaskLog "BEFUND: $f" }
+    Complete-Recommendations -List $r.Recs -NoneText 'Das Programm hat ein Fenster geöffnet, das Laufwerk war nicht überlastet.'
 }
 
 function Invoke-RemoveCumulativeUpdate {
@@ -5566,6 +5835,8 @@ function Invoke-WorkerTask {
             'restore_data' { Invoke-RestoreUserData -BackupRoot $FolderPath -Profiles ([bool]$IncludeProfiles) -OneDrive ([bool]$IncludeOneDrive) }
             'bitlocker_disable' { Invoke-DisableBitLocker }
             'startup_analysis' { Invoke-StartupAnalysis }
+            'recent_changes' { Invoke-RecentChanges }
+            'launch_record' { Invoke-LaunchRecord }
             'remove_update' { Invoke-RemoveCumulativeUpdate -PackageName $Option }
             'pause_updates' { Invoke-PauseWindowsUpdate -Days ([int]$Option) }
             'safemode_exit' { Invoke-ExitSafeMode -BootLog $Option }
@@ -6027,6 +6298,7 @@ $script:ReportLinePatterns = @(
     '^Unerwartete Abschaltungen ohne Bluescreen:',
     '^Hardwarefehler (WHEA|\(WHEA\))',
     '^Grafiktreiber-Abstürze',
+    '^NVIDIA-Grafikfehler',
     "^Warnungen 'Arbeitsspeicher knapp'",
     '^CPU-Drosselung durch die Firmware',
     '^Zeitüberschreitungen/Resets interner',
@@ -6521,6 +6793,17 @@ function ConvertTo-FinalMainCauseHtml {
     return ('<h2>Hauptursache</h2><p style="margin:1mm 0">{0}</p><p style="margin:1mm 0;font-weight:600;color:{1}">{2}</p>' -f (ConvertTo-FinalHtml $Main.Cause), $color, (ConvertTo-FinalHtml $Main.State))
 }
 
+$script:FilesDamaged = @('Windows-Systemdateien sind beschädigt.', 'Einige Windows-Systemdateien sind beschädigt.')
+$script:FilesRepaired = 'Windows-Systemdateien waren beschädigt und wurden repariert.'
+$script:FilesRepairRec = 'Reparatur der Windows-Systemdateien'
+function Test-SystemFilesRepaired {
+    # Nachweislich erfolgreiche Reparatur (gleich im Python-Kit): DISM RestoreHealth ohne Fehler und SFC sauber bzw. repariert.
+    param([string]$Text)
+    return ($Text -match '(?im)^(\[\d{2}:\d{2}:\d{2}\]\s*)?DISM RestoreHealth\b.* beendet mit Code (0|3010)\.' -and
+        $Text -match '(?i)keine Integritätsverletzungen|did not find any integrity violations|beschädigte Dateien gefunden und erfolgreich repariert|found corrupt files and successfully repaired' -and
+        $Text -notmatch '(?i)beschädigte Dateien gefunden, konnte .* nicht reparieren|found corrupt files but was unable to fix')
+}
+
 function New-FinalReportHtml {    # Nur der Kundenteil: alle Sitzungen chronologisch in einem Bericht (Technikerteil steht in den Einzelberichten).
     param([string]$Customer, [object[]]$Sessions, $Hardware, [string]$ComputerName, [string]$LogoBase64, [string[]]$HeaderLines, [string]$MadeWith, [string]$Remark)
     $h = { param($v) ConvertTo-FinalHtml $v }
@@ -6545,18 +6828,22 @@ function New-FinalReportHtml {    # Nur der Kundenteil: alle Sitzungen chronolog
     # ---- Befunde
     $plain = New-Object 'System.Collections.Generic.List[string]'
     $add = { param($t) if (-not $t) { return }; $k = $t.TrimEnd('.'); if (@($plain | Where-Object { $_.StartsWith($k) -or $t.StartsWith($_.TrimEnd('.')) }).Count) { return }; [void]$plain.Add($t) }
+    # Schaden an den Systemdateien später erfolgreich repariert -> als erledigt nennen, keine Empfehlung mehr.
+    $repaired = @($all | Where-Object { $_.Source -eq 'Kit' -and (& $finished $_) -and (Test-SystemFilesRepaired (@($_.Tech) -join "`n")) } | ForEach-Object { $_.Start } | Sort-Object) | Select-Object -Last 1
     $hasLastRun = @($all | ForEach-Object { $_.Plain } | Where-Object { [string]$_ -match '^Windows lief zuletzt am' }).Count -gt 0
     foreach ($r in $all) {
         foreach ($p in @($r.Plain)) {
             $p = [string]$p
             if ($hasLastRun -and $p -match '^Windows startet seit dem') { continue }
             if ($p -like 'Folgende Zusatzsoftware wurde entfernt*') { continue }
+            if ($repaired -and $r.Start -lt $repaired -and $script:FilesDamaged -contains $p) { $p = $script:FilesRepaired }
             if ($r.Source -eq 'Kit' -and $p -notmatch $historic -and (& $supersededBy $r)) { continue }            if (& $runsLater $r) { $p = $p -replace 'und startet seitdem nicht mehr normal', 'und startete danach nicht mehr normal' -replace '^Windows startet seit dem (\S+) nicht mehr normal', 'Windows startete ab dem $1 nicht mehr normal' -replace 'verhindert den normalen Start', 'verhinderte den normalen Start' }
             & $add $p
         }
     }
     if ($swRemoved.Count) { & $add ('Folgende Zusatzsoftware wurde entfernt: {0}.' -f ($swRemoved -join ', ')) }
     if ($plain.Contains('Beschädigte Windows-Systemdateien wurden gefunden und repariert.')) { [void]$plain.Remove('Einige Windows-Systemdateien sind beschädigt.') }
+    if (@($plain | Where-Object { $script:FilesDamaged -contains $_ -or $_ -eq 'Beschädigte Windows-Systemdateien wurden gefunden und repariert.' }).Count) { [void]$plain.Remove($script:FilesRepaired) }
     # Treiber später abgeschaltet: nur den Satz mit dem Ergebnis zeigen.
     if (@($plain | Where-Object { $_ -match 'Treiber wurde abgeschaltet' }).Count) { foreach ($p in @($plain | Where-Object { $_ -match '^Ein veralteter Treiber' -and $_ -notmatch 'abgeschaltet' })) { [void]$plain.Remove($p) } }
     $notes = New-Object 'System.Collections.Generic.List[string]'
@@ -6574,6 +6861,7 @@ function New-FinalReportHtml {    # Nur der Kundenteil: alle Sitzungen chronolog
     foreach ($r in $all) {
         if ($r.Source -eq 'Kit' -and (& $supersededBy $r)) { continue }
         foreach ($w in @($r.Warnings)) {            $w = [string]$w; if (-not $w) { continue }
+            if ($repaired -and $r.Start -lt $repaired -and $w -eq $script:FilesRepairRec) { continue }
             if (& $runsLater $r) {
                 # Windows lief danach wieder: "PC normal starten" ist erledigt.
                 if ($w -match '^PC normal starten' -and $w -notmatch 'Programm') { continue }
@@ -6755,12 +7043,18 @@ function New-SessionReportHtml {
     if(Test-Path -LiteralPath $logoPath -PathType Leaf){$logoData=[Convert]::ToBase64String([IO.File]::ReadAllBytes($logoPath))}
     # Empfehlungen der Analysen (je Aufgabe <Protokoll>.empfehlungen.json)
     $plainList=New-Object 'System.Collections.Generic.List[string]'; $repairs=New-Object 'System.Collections.Generic.List[string]'; $planRecs=New-Object 'System.Collections.Generic.List[object]'
+    # Letzte nachweislich erfolgreiche Reparatur der Systemdateien (Position in der Aufgabenliste); Befunde davor sind erledigt.
+    $repairIndex=-1; $taskIndex=-1
+    foreach($record in $completedTasks){ $taskIndex++; if($record.LogPath -and (Test-Path -LiteralPath $record.LogPath)){ try{ if(Test-SystemFilesRepaired ([IO.File]::ReadAllText($record.LogPath,[Text.Encoding]::UTF8))){$repairIndex=$taskIndex} }catch{} } }
+    $taskIndex=-1
     foreach($record in $completedTasks){
+        $taskIndex++
         if(-not $record.LogPath){continue}
         $recFile=[IO.Path]::ChangeExtension($record.LogPath,'.empfehlungen.json'); if(-not (Test-Path -LiteralPath $recFile)){continue}
         try{$data=[IO.File]::ReadAllText($recFile,[Text.Encoding]::UTF8) | ConvertFrom-Json}catch{continue}
         foreach($r in @($data.Recs)){
             if(-not $r -or -not $r.Text){continue}
+            if($taskIndex -lt $repairIndex -and $script:FilesDamaged -contains [string]$r.Plain){ if(-not $plainList.Contains($script:FilesRepaired)){[void]$plainList.Add($script:FilesRepaired)}; continue }
             $p=[string]$r.Plain; if($p){$k2=$p.TrimEnd('.'); if(-not @($plainList | Where-Object {$_.StartsWith($k2) -or $p.StartsWith($_.TrimEnd('.'))}).Count){[void]$plainList.Add($p)}}
             if($r.Repair -and -not $repairs.Contains([string]$r.Repair) -and [int]$r.Priority -le 4){[void]$repairs.Add([string]$r.Repair)}
             if(-not @($planRecs | Where-Object {$_.Text -eq $r.Text}).Count){[void]$planRecs.Add([pscustomobject]@{Task=$record.Task;Priority=[int]$r.Priority;Text=[string]$r.Text;Steps=@($r.Steps)})}
@@ -6768,16 +7062,20 @@ function New-SessionReportHtml {
     }
     # Befunde/Hinweise aus den Protokollen aller erledigten Aufgaben (auch kleinere, z. B. Virenschutz blockiert Wartung)
     $customerNotes=New-Object 'System.Collections.Generic.List[string]'
+    $taskIndex=-1
     foreach($record in $completedTasks){
+        $taskIndex++
         if(-not $record.LogPath -or -not (Test-Path -LiteralPath $record.LogPath)){continue}
         $logText='';try{$logText=[IO.File]::ReadAllText($record.LogPath,[Text.Encoding]::UTF8)}catch{continue}
         foreach($note in @(Get-CustomerNotesFromLog $logText)){
+            if($taskIndex -lt $repairIndex -and $script:FilesDamaged -contains [string]$note.Text){ if(-not $plainList.Contains($script:FilesRepaired)){[void]$plainList.Add($script:FilesRepaired)}; continue }
             if($note.Kind -eq 'Befund'){$k2=$note.Text.TrimEnd('.'); if(-not @($plainList | Where-Object {$_.StartsWith($k2) -or $note.Text.StartsWith($_.TrimEnd('.'))}).Count){[void]$plainList.Add($note.Text)}}
             elseif(-not $customerNotes.Contains($note.Text)){[void]$customerNotes.Add($note.Text)}
         }
     }
     # "beschädigt" + später "repariert" in derselben Sitzung -> nur "repariert" zeigen
     if($plainList.Contains('Beschädigte Windows-Systemdateien wurden gefunden und repariert.')){[void]$plainList.Remove('Einige Windows-Systemdateien sind beschädigt.')}
+    if(@($plainList | Where-Object {$script:FilesDamaged -contains $_ -or $_ -eq 'Beschädigte Windows-Systemdateien wurden gefunden und repariert.'}).Count){[void]$plainList.Remove($script:FilesRepaired)}
     $builder=[Text.StringBuilder]::new()
     [void]$builder.AppendLine('<!doctype html><html lang="de"><head><meta charset="utf-8"><title>Sitzungsbericht</title><style>')
     [void]$builder.AppendLine('@page{size:A4;margin:16mm} body{font-family:"Segoe UI",Arial,sans-serif;font-size:10.5pt;color:#172333;max-width:180mm;margin:auto} h1{font-size:17pt;margin:0 0 2mm 0;color:#0047ab} h2{font-size:12pt;color:#0047ab;margin:4mm 0 1.5mm 0;border-bottom:1px solid #9bb3d6;padding-bottom:1mm} h3{font-size:11pt;margin:4mm 0 1mm 0;color:#0047ab}')
@@ -7687,6 +7985,7 @@ $script:TaskShortLabels=@{
     cleanup='Bereinigung'; optimize_volumes='Laufwerke optimieren'; repair_windows='Windows reparieren'; repair_update='Update reparieren'
     driver_install='Treiber installieren'; program_updates='Programme aktualisieren'; remove_update='Update entfernen'; pause_updates='Updates pausieren'; safemode_exit='Abges. Modus beenden'
     system_protection='Computerschutz'; system_restore_ui='Wiederherstellung'; backup_data='Daten sichern'; restore_data='Daten zurückspielen'; wlan_profiles='WLAN-Profile'; network_check='Netzwerk prüfen'
+    recent_changes='Letzte Änderungen'; launch_record='Programmstart aufzeichnen'
 }
 
 function Get-RecommendationTaskIds {
@@ -7709,6 +8008,8 @@ function Get-RecommendationTaskIds {
         'Gerät\(e\) mit Fehler im Geräte-Manager'{$ids+='driver_check'}
         'Programme aktualisieren|veraltete Programme|Programm-Updates'{$ids+='program_updates'}
         'Netzwerk prüfen und zurücksetzen'{$ids+='network_check'}
+        "'Was wurde zuletzt geändert\?'"{$ids+='recent_changes'}
+        'erneut aufzeichnen|Aufzeichnung wiederholen'{$ids+='launch_record'}
     }
     return $ids
 }
@@ -8067,6 +8368,14 @@ function Get-TaskWizard {
     $ctx=@{TaskId=$Task.Id;Label=$Task.Label}
     $intro=@{Nav='Überblick';Title=$Task.Label;Kind='info';Text=[string]$Task.Description}
     switch($Task.Id){
+        'recent_changes'{
+            $intro.Text=('{0}{1}Die Liste steht danach im Protokoll.' -f $Task.Description,"`r`n`r`n")
+            return @{Ctx=$ctx;Pages=@($intro);Build={param($ctx) @{}}}
+        }
+        'launch_record'{
+            $intro.Text=('{0}{1}1. Das Problemprogramm ganz schließen (auch im Task-Manager).{1}2. Hier starten und warten, bis im Protokoll „JETZT das Programm starten“ steht.{1}3. Das Programm oder Spiel wie gewohnt starten. Das Kit misst 60 Sekunden lang mit.' -f $Task.Description,"`r`n`r`n")
+            return @{Ctx=$ctx;Pages=@($intro);Build={param($ctx) @{}}}
+        }
         {$_ -in @('system_diagnosis','startup_analysis','driver_check','performance_summary')}{
             $intro.Text=('{0}{1}Das Ergebnis und die empfohlenen nächsten Schritte erscheinen am Ende in diesem Fenster.' -f $Task.Description,"`r`n`r`n")
             return @{Ctx=$ctx;Pages=@($intro);Build={param($ctx) @{}}}
@@ -8640,6 +8949,7 @@ function Show-Manager {
         [pscustomobject]@{Id='system_diagnosis';Label='Windows-Systemdiagnose';Description='Liest Systemdaten, Ereignisse, Updates und SMART-Werte (CrystalDiskInfo) und führt DISM/SFC/CHKDSK im Prüfmodus aus.'},
         [pscustomobject]@{Id='startup_analysis';Label='Startprobleme analysieren';Description='Wertet Startreparatur-Protokoll, ausstehende Updates, Update-Verlauf, Bluescreens, Ereignisse, Geräte mit Fehler und den Startmodus aus und nennt Empfehlungen. Ändert nichts.'},
         [pscustomobject]@{Id='driver_check';Label='Treiber prüfen';Description='Sucht Geräte ohne bzw. mit fehlerhaftem Treiber, Treiber hinter Bluescreens (BlueScreenView), fehlgeschlagene Treiberinstallationen, nicht signierte und sehr alte Treiber und fragt Windows Update nach neueren Treibern. Nennt das Treiberwerkzeug des Herstellers. Ändert nichts.'},
+        [pscustomobject]@{Id='recent_changes';Label='Was wurde zuletzt geändert?';Description='Zeigt nach Tagen geordnet, was in den letzten 7 Tagen installiert, aktualisiert oder entfernt wurde: Programme, Windows-Updates, Treiber, Dienste, Neustarts. Ändert nichts.'},
         [pscustomobject]@{Id='performance_summary';Label='Leistungsanalyse';Description='Sucht die typischen Bremsen: HDD statt SSD, zu wenig RAM, Startdauer und Startbremsen laut Windows, Autostart, CPU-Last/-Drosselung, Energieplan, doppelter Virenschutz, voller Speicher, fehlender Neustart. Ändert nichts.'},
         [pscustomobject]@{Id='cleanup';Label='Bereinigung (Temp & Caches)';Description='Zeigt alle Teile mit Größe zum An- und Abwählen: Benutzer-Temp und Programm-Caches, Browser-Caches, Windows-Temp und Fehlerberichte (älter als 30 Tage), Update-Caches, Komponentenspeicher und – falls vorhanden – Windows.old, Speicherabbilder, Ruhezustandsdatei. Danach werden die gewählten Teile in einem Durchgang bereinigt.'},
         [pscustomobject]@{Id='optimize_volumes';Label='Interne Laufwerke optimieren';Description='Passend zum Laufwerkstyp: SSD = TRIM, Festplatte (HDD) = Defragmentierung. Externe Laufwerke werden nicht angefasst. Prüft, ob die automatische Optimierung von Windows aktiv ist.'},
@@ -8665,6 +8975,7 @@ function Show-Manager {
         [pscustomobject]@{Id='tool_heavyload';Label='HeavyLoad';Description='Startet HeavyLoad aus dem mitgelieferten Tools-Ordner.'},
         [pscustomobject]@{Id='tool_crystaldiskinfo';Label='CrystalDiskInfo';Description='Zeigt SMART- und Zustandsdaten der erkannten Laufwerke mit CrystalDiskInfo.'},
         [pscustomobject]@{Id='cpu_stress';Label='Hardwaretest (CPU/RAM)';Description='CPU: y-cruncher bzw. Prime95 prüfen, ob der Prozessor unter Last falsch rechnet (z. B. Intel 13./14. Gen). RAM: Windows-Speicherdiagnose beim Neustart. Ergebnis kommt in den Bericht.'},
+        [pscustomobject]@{Id='launch_record';Label='Programmstart aufzeichnen';Description='Für Programme und Spiele, die nicht oder sehr langsam starten: misst eine Minute mit, was startet, was hängt oder abstürzt und was die Festplatte auslastet. Ändert nichts.'},
         [pscustomobject]@{Id='extra_tools';Label=$(if($extraToolCount){"Weitere Tools ($extraToolCount) …"}else{'Weitere Tools …'});Description='Programme, die zusätzlich in den Tools-Ordner gelegt wurden (eine exe oder ein Ordner je Programm). Das Kit erkennt sie beim Start selbst.'}
     )
 
@@ -8707,11 +9018,11 @@ function Show-Manager {
     foreach($task in $script:TaskCatalog){[void]$script:OperationBox.Items.Add($task.Label)}
     $script:TaskLinks=@{}
     $menuGroups=@(
-        [pscustomobject]@{Left=416;Top=40;Width=414;Ids=@('system_diagnosis','startup_analysis','driver_check','performance_summary','cleanup','optimize_volumes','network_check')},
+        [pscustomobject]@{Left=416;Top=40;Width=414;Room=305;Ids=@('system_diagnosis','startup_analysis','driver_check','recent_changes','performance_summary','cleanup','optimize_volumes','network_check')},
         [pscustomobject]@{Left=416;Top=372;Width=414;Ids=@('backup_data','restore_data','data_transfer','wlan_profiles')},
         [pscustomobject]@{Left=850;Top=40;Width=400;Ids=@('repair_windows','repair_update','driver_install','program_updates','remove_update','pause_updates','safemode_exit')},
         # Room: Höhe der Karte im Hintergrundbild; passen nicht alle Einträge mit 33 px, rücken sie enger zusammen (Kit 2.05).
-        [pscustomobject]@{Left=850;Top=372;Width=400;Room=357;Ids=@('bitlocker_disable','account_settings','tool_adwcleaner','tool_hwmonitor','tool_emsisoft','tool_heavyload','cpu_stress','tool_crystaldiskinfo','extra_tools')}
+        [pscustomobject]@{Left=850;Top=372;Width=400;Room=357;Ids=@('bitlocker_disable','account_settings','tool_adwcleaner','tool_hwmonitor','tool_emsisoft','tool_heavyload','cpu_stress','launch_record','tool_crystaldiskinfo','extra_tools')}
     )
     # Farbpunkt: grün = bereinigen/optimieren, orange = ändert das System, blau = nur prüfen bzw. Programm starten.
     $greenIds=@('cleanup','optimize_volumes')
@@ -8861,7 +9172,7 @@ function Show-Manager {
             if($script:CurrentTaskId -eq 'driver_check' -and $script:CurrentLogPath){$driverFile=[IO.Path]::ChangeExtension($script:CurrentLogPath,'.treiber.json'); if(Test-Path -LiteralPath $driverFile){$script:LastDriverUpdatesFile=$driverFile}}
             # Ergebnis im Aufgabenfenster zeigen; nach den Analysen mit den empfohlenen nächsten Schritten.
             $recItems=@(); $noneText=''
-            if($script:CurrentTaskId -in @('system_diagnosis','startup_analysis','driver_check','performance_summary','network_check') -and $script:CurrentLogPath){
+            if($script:CurrentTaskId -in @('system_diagnosis','startup_analysis','driver_check','performance_summary','network_check','launch_record') -and $script:CurrentLogPath){
                 $recFile=[IO.Path]::ChangeExtension($script:CurrentLogPath,'.empfehlungen.json')
                 if(Test-Path -LiteralPath $recFile){
                     try{

@@ -1,5 +1,16 @@
 ﻿# Änderungen
 
+## System-Service-Kit 2.15 Beta (Dezember 2026)
+
+- Neu: „Was wurde zuletzt geändert?“ zeigt nach Tagen geordnet Programme, Windows-Updates, Treiber, Dienste und Neustarts der letzten
+  7 Tage (nur lesend).
+- Neu: „Programmstart aufzeichnen“ misst eine Minute mit, während ein Problemprogramm gestartet wird: was startet, was hängt oder
+  abstürzt, was die Festplatte auslastet (nur lesend).
+- Systemdiagnose und Startanalyse melden beschädigte Benutzerprofile und Anmeldungen mit einem temporären Profil.
+- Fehlereinträge des NVIDIA-Treibers (nvlddmkm 13) stehen im Protokoll und im Technikerteil. Eine Empfehlung gibt es erst ab 100 Einträgen.
+- Behoben: Berichte nannten beschädigte Windows-Systemdateien auch nach erfolgreicher Reparatur noch als offen.
+- WinLiveStick 1.18 Beta und USB-Sync 2.14 sind unverändert.
+
 ## WinLiveStick 1.18 Beta, System-Service-Kit 2.13 Beta und USB-Sync 2.14 (Dezember 2026)
 
 - System-Service-Kit: Fortschrittsbalken beim Sichern und Wiederherstellen der Benutzerdaten, mit Datenmenge, aktuellem Ordner und
